@@ -5,7 +5,7 @@
 usage: emit.py <fingerprint> [--repo <dir>]
 
 Dispatch by finding status:
-  proved          -> issues/<NNNN>-<slug>/{ISSUE.md, proof_spec.rb, proof_run.log}
+  proved          -> issues/<NNNN>-<slug>/{ISSUE.md, proof_spec.<ext>, proof_run.log}
   critic_advisory -> issues/<NNNN>-<slug>/ISSUE.md (advisory banner, no proof)
   proof_failed    -> append to quarantine.md, status -> quarantined
   anything else   -> refused.
@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prove_gates  # noqa: E402
 import state  # noqa: E402
 from paths import audit_workspace, output_path, proof_artifact, within
 
@@ -144,7 +145,7 @@ def issue_body(record: dict, proof_section: str | None, advisory: bool) -> str:
     return "\n".join(parts)
 
 
-def build_proof_artifacts(repo: Path, record: dict, issue_dir: Path) -> tuple:
+def build_proof_artifacts(repo: Path, record: dict, issue_dir: Path, fp: str = "") -> tuple:
     proof = record.get("proof") or {}
     review = record.get("proof_review") or {}
     if proof.get("result") != "red":
@@ -173,17 +174,25 @@ def build_proof_artifacts(repo: Path, record: dict, issue_dir: Path) -> tuple:
                              + p.read_text(encoding="utf-8", errors="replace"))
 
     cfg = state.load_config(str(repo))
-    is_jest = (record.get("proof_sketch") or {}).get("type") == "jest"
-    if is_jest:
-        spec_name = "proof_spec.test.tsx"
-    elif cfg.get("proof", {}).get("framework") == "pytest":
-        spec_name = "proof_spec.py"
-    else:
-        spec_name = "proof_spec.rb"
-    test_cmd = cfg.get("proof", {}).get("test_cmd_jest" if is_jest else "test_cmd",
-                                        "bundle exec rspec {file}")
+    plan = prove_gates.proof_plan(cfg, (record.get("proof_sketch") or {}).get("type"))
+    spec_name = plan["issue_name"]
     rel_spec = f"issues/{issue_dir.name}/{spec_name}"
-    proof_command = test_cmd.replace("{file}", rel_spec)
+    js = plan["framework"] in ("jest", "vitest", "node-test")
+    if js and (plan["workdir"] or plan["framework"] != "jest"):
+        # a JS proof imports the code under test by relative path, so it only
+        # runs from the place it was proved in: copy it back there first
+        spec_file = f"{plan['spec_dir']}/{plan['file_template'].format(fp=fp)}"
+        target = f"{plan['workdir']}/{spec_file}" if plan["workdir"] else spec_file
+        proof_command = f"mkdir -p {Path(target).parent} && cp {rel_spec} {target} && " \
+            + (f"cd {plan['workdir']} && " if plan["workdir"] else "") \
+            + (plan["test_cmd"] or "{file}").replace("{file}", spec_file)
+    elif plan["workdir"]:
+        # the test command runs in the project directory; point back at the repo root
+        up = "../" * len(Path(plan["workdir"]).parts)
+        proof_command = f"cd {plan['workdir']} && " \
+            + (plan["test_cmd"] or "{file}").replace("{file}", up + rel_spec)
+    else:
+        proof_command = (plan["test_cmd"] or "{file}").replace("{file}", rel_spec)
     pattern = (record.get("proof_sketch") or {}).get("expected_failure_pattern", "")
     failure = (proof.get("failure_message") or "").rstrip()
     section = ("## Proof\n\n"
@@ -221,7 +230,7 @@ def emit_issue(repo: Path, fp: str, entry: dict, st: dict, cfg: dict) -> dict:
     spec_text = run_log = proof_section = proof_command = None
     if not advisory:
         spec_text, run_log, proof_section, proof_command, spec_name = \
-            build_proof_artifacts(repo, record, issue_dir)
+            build_proof_artifacts(repo, record, issue_dir, fp)
 
     fm = frontmatter([
         ("id", issue_id), ("slug", slug), ("title", record.get("title")),

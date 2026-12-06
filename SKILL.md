@@ -8,7 +8,8 @@ description: Incremental, proof-gated codebase audit. Scans one module at a time
 From *habeas corpus*: produce the evidence or release the finding. A claim
 about the code is emitted only with a mechanical proof attached — a test that
 is red on HEAD for the claimed reason, twice, deterministically (RSpec by
-default; pytest via `proof.framework`). Everything else is killed or
+default; pytest or ExUnit via `proof.framework`; Jest, Vitest or node:test for
+frontend findings). Everything else is killed or
 quarantined, and every decision is recorded.
 
 All bundled scripts self-locate; `{baseDir}` below is this skill's directory
@@ -25,7 +26,8 @@ this SKILL.md).
    confidence, or fix sketch. Context asymmetry is the mechanism.
 3. **Never run proofs outside `scripts/prove.sh`.** It owns the sandbox, the
    red-for-the-claimed-reason gates, the determinism double-run, and
-   fail-then-pass. Calling rspec yourself proves nothing.
+   fail-then-pass. Calling rspec, `mix test`, vitest or node yourself proves
+   nothing.
 4. **Never emit a provable-track finding without a proof folder.**
    `emit.py` refuses records lacking `proof.result: "red"` plus
    `proof_review.verdict: "valid"`; do not work around it.
@@ -40,8 +42,14 @@ this SKILL.md).
 ## Requirements
 
 Target repo is a git checkout with a runnable test suite (`proof.test_cmd`;
-RSpec by default, pytest via `proof.framework`; Jest for frontend findings
-via `proof.test_cmd_jest`). Host needs bash, git,
+RSpec by default, pytest or ExUnit via `proof.framework`; for frontend
+findings Jest, Vitest or node:test via `proof.test_cmd_jest`,
+`proof.test_cmd_vitest`, `proof.test_cmd_node_test`). A project that is not at
+the repository root (`backend/`, `frontend/`) is named by `proof.workdir` /
+`proof.<type>_workdir`. Before the first run on a repository, check that the
+selected config matches its stack: `python3 {baseDir}/scripts/prove_gates.py
+harness-note --repo <repo>` prints the frameworks proofs will use. The stack
+table and a Phoenix + React example are in README.md ("Stacks"). Host needs bash, git,
 python3 (>= 3.10, stdlib only). Model roles run through headless CLIs listed
 in `{baseDir}/adapters.conf`, on Claude by default, with a pinned model per role
 (`models.<role>`, `effort.<role>`): scout Sonnet 5.5, expert Opus 5.5,
@@ -143,9 +151,13 @@ critic_advisory). An unparseable critic response is a kill.
 
 **4. Prove (provable track only).** Per finding, up to `proof.attempts_max`:
 
-1. Materialize the proof spec yourself from `proof_sketch` (assertions state
-   CORRECT behavior; do not mock the subject). Save it as
-   `$REPO/.audit/runs/<run-id>/<fp>-attempt<N>_spec.rb`.
+1. Materialize the proof yourself from `proof_sketch` (assertions state
+   CORRECT behavior; do not mock the subject), in the framework the sketch's
+   `type` selects: `prove_gates.py harness-note --repo $REPO --type <type>
+   --fingerprint <fp>` names it, where the file will be placed and the command
+   that runs it; `prompts/prover.md` has the rules per framework. Save it under
+   `$REPO/.audit/runs/<run-id>/` as `<fp>-attempt<N>_spec.rb`,
+   `<fp>-attempt<N>_test.exs` or `<fp>-attempt<N>.test.ts(x)`.
 2. `$SKILL/scripts/prove.sh finding.json spec.rb --worktree <worktree>
    --repo $REPO --log-dir $REPO/.audit/runs/<run-id>/<fp>-attempt<N>`
 3. If result `red`: dispatch proof review with claim card + spec + run log
@@ -188,6 +200,8 @@ one shot: `$SKILL/scripts/run.sh --unit $UNIT --repo $REPO --from critic`.
 
 A second, separate mode: `{baseDir}/bin/habeas` sends every unit of a codebase
 through several model labs and keeps only findings with a mechanical proof.
+It supports Ruby / Rails with RSpec only; for Elixir / Phoenix or React use
+the procedure above.
 The engine owns all state (a SQLite ledger per run) and every HTTP model call.
 You start its jobs, read its short summaries, and act as the native prover.
 Config lives in `{baseDir}/config/`; `README.md` has the command list.
@@ -235,7 +249,9 @@ Rules for you as the orchestrator:
 ## Outputs
 
 - `issues/<NNNN>-<slug>/` — emitted findings (committed, reviewable);
-  provable ones carry `proof_spec.rb` + `proof_run.log`.
+  provable ones carry the proof (`proof_spec.rb`, `proof_spec.py`,
+  `proof_spec_test.exs`, `proof_spec.test.tsx` or `proof_spec.test.ts`) +
+  `proof_run.log`.
 - `quarantine.md` — critic survivors that failed the proof gate.
 - `.audit/` — state, run artifacts, metrics (gitignored).
 

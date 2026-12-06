@@ -16,7 +16,8 @@ class.
 - Anything whose only fix is adding a comment, documentation, or a TODO.
   If behavior is correct, there is no finding.
 - Style and formatting preferences: naming, quote style, `frozen_string_literal`
-  and other magic-comment nits, method ordering, "this could be a one-liner".
+  and other magic-comment nits, method ordering, "this could be a one-liner",
+  anything `mix format`, Credo, ESLint or Prettier would settle.
 - Behavior that is documented as intentional at the call site AND pinned by a
   covering spec. Intent plus a test is a contract, not a bug.
 - A defect inside dead code: private, zero callers anywhere in the repo, not
@@ -38,6 +39,16 @@ class.
   presentation code (display rounding is not a correctness bug; money math is).
 - Boundary/off-by-one suspicions that a covering spec already pins to the
   claimed-wrong behavior being correct and intended.
+- Elixir: a "race" on a GenServer's own state. Its callbacks handle one
+  message at a time. Flag only a read and a later write made in separate
+  calls, or an ETS table or database row that several processes change.
+- Elixir: a `with` without `else`, or a function with no catch-all clause,
+  where every caller in the repo passes a shape that matches or handles the
+  value that falls through. Check callers before claiming a crash.
+- React: a "missing effect dependency" that is a state setter, a ref, a
+  module-level constant or an import. Those are stable; the effect is correct.
+- React: an effect that runs twice in development under StrictMode. Flag an
+  effect only when a real second run (remount, dependency change) breaks it.
 
 ## security
 
@@ -54,6 +65,17 @@ class.
   when the intent is stated at the definition AND a spec pins the contract.
 - "Missing rate limiting" and other infrastructure-level controls that live
   outside the scanned code's responsibility.
+- Values interpolated in HEEx (`<%= x %>`, `{x}`) or JSX (`{x}`): both escape
+  by default. Flag only `raw/1`, `Phoenix.HTML.raw/1`,
+  `dangerouslySetInnerHTML`, and URLs (`href`, `src`) built from untrusted data.
+- Ecto queries whose values are pinned with `^`: they are bound parameters.
+  Flag only `fragment/1` or `Repo.query/2` given a string built by
+  interpolation or concatenation.
+- A hard-coded `secret_key_base`, signing salt or database password in
+  `config/dev.exs` or `config/test.exs`. Flag only what `config/prod.exs`,
+  `config/runtime.exs` or code under `lib/` would use in production.
+- Missing CSRF protection on routes that authenticate by a request header
+  (bearer token, signature) and never by a cookie.
 
 ## improvement
 

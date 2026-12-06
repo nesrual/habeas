@@ -8,7 +8,7 @@ usage: tracker.py push    [--repo <dir>] [--fingerprint <fp>] [--dry-run]
 
 push creates tickets for emitted findings (after a JQL pre-check on the
 fp-<fingerprint> label, so a wiped state recovers existing tickets instead
-of duplicating) and uploads the finding's artifacts (ISSUE.md, proof_spec.rb,
+of duplicating) and uploads the finding's artifacts (ISSUE.md, the proof spec,
 proof_run.log) as attachments; refresh re-PUTs summary+description of
 existing tickets after a format improvement; attach backfills/repairs
 attachments (idempotent — filenames the ticket already carries are skipped);
@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prove_gates  # noqa: E402
 import state  # noqa: E402
 from paths import audit_workspace, proof_artifact, within
 
@@ -121,16 +122,13 @@ def description(record: dict, entry: dict, repo: str) -> str:
         spec_text = proof_spec_text(repo, record, entry)
         fingerprint = record.get("fingerprint", "finding")
         proof_cfg = state.load_config(repo).get("proof", {})
-        if sketch.get("type") == "jest":
-            save_as = f"{proof_cfg['jest_dir']}/habeas_{fingerprint}.test.tsx"
-            lang, template = "typescript", proof_cfg.get("test_cmd_jest")
-        elif proof_cfg.get("framework") == "pytest":
-            save_as = f"{proof_cfg['spec_dir']}/test_habeas_{fingerprint}.py"
-            lang, template = "python", proof_cfg.get("test_cmd")
-        else:
-            save_as = f"{proof_cfg['spec_dir']}/habeas_{fingerprint}_spec.rb"
-            lang, template = "ruby", proof_cfg.get("test_cmd")
-        proof_cmd = (template or "{file}").replace("{file}", save_as)
+        plan = prove_gates.proof_plan({"proof": proof_cfg}, sketch.get("type"))
+        name = plan["file_template"].format(fp=fingerprint).replace("audit_", "habeas_", 1)
+        lang, template = plan["lang"], plan["test_cmd"]
+        proof_cmd = (template or "{file}").replace("{file}", f"{plan['spec_dir']}/{name}")
+        save_as = f"{plan['workdir'] + '/' if plan['workdir'] else ''}{plan['spec_dir']}/{name}"
+        if plan["workdir"]:
+            proof_cmd = f"cd {plan['workdir']} && {proof_cmd}"
         replicate = ["h2. How to replicate"]
         if spec_text:
             replicate.append(
@@ -247,7 +245,7 @@ def _request(method: str, url: str, body: dict, email: str, token: str) -> dict:
 
 def artifact_files(repo: str, entry: dict) -> list:
     """[(filename, path)] — the finding's issue-folder artifacts: ISSUE.md,
-    proof_spec.rb, proof_run.log (whichever exist)."""
+    the proof spec, proof_run.log (whichever exist)."""
     issue_id = entry.get("issue_id") or ""
     if not str(issue_id).isdigit():
         return []
@@ -258,7 +256,8 @@ def artifact_files(repo: str, entry: dict) -> list:
     if folder is None:
         return []
     return [(name, within(issues, folder / name))
-            for name in ("ISSUE.md", "proof_spec.rb", "proof_spec.py", "proof_spec.test.tsx", "proof_run.log")
+            for name in ("ISSUE.md", *sorted({n for n, _lang in prove_gates.ISSUE_NAMES.values()}),
+                         "proof_run.log")
             if within(issues, folder / name).is_file()]
 
 

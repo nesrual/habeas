@@ -7,7 +7,8 @@
 #   finding-json  the finding record (or full state entry); needs fingerprint,
 #                 category, proof_sketch.expected_failure_pattern, optionally
 #                 fix_sketch (unified diff)
-#   proof-file    the materialized RSpec proof spec
+#   proof-file    the materialized proof test (RSpec, pytest, ExUnit, Jest,
+#                 Vitest or node:test, per config and proof_sketch.type)
 #   --worktree    throwaway git worktree to run in (REQUIRED)
 #   --repo        main target repo, for config + logs (default: cwd)
 #   --log-dir     where run logs land (default: <repo>/.audit/runs/adhoc-<ts>)
@@ -23,8 +24,15 @@
 #   fail-then-pass mandatory for security. All checks live in prove_gates.py.
 #
 # Decisions noted (plan 14):
-# - v1 executes rspec proofs only; proof_sketch.type http always returns
-#   {result: quarantine, reason: harness_missing} (execution is v3).
+# - proof_sketch.type http always returns {result: quarantine, reason:
+#   harness_missing} (execution is v3).
+# - the repo-wide framework (proof.framework: rspec | pytest | exunit) runs
+#   every proof whose sketch type is not a per-finding one; jest, vitest and
+#   node-test are per-finding and quarantine as harness_missing when their
+#   test command is not configured. prove_gates.py proof-plan resolves this.
+# - proof.workdir (and <type>_workdir) names the project directory inside the
+#   repository, for a backend/ + frontend/ layout: the test command runs
+#   there and {file} is relative to it.
 # - nondeterminism is reported as result failed + advisory_note
 #   "flaky-behavior"; filing that note as a finding is the orchestrator's job.
 # - the scrubbed env only forwards allowlist vars that are actually set
@@ -67,16 +75,11 @@ def g(path, default=None):
     for k in path.split("."):
         v = v.get(k) if isinstance(v, dict) else None
     return default if v is None else v
-print("TEST_CMD=%s" % shlex.quote(str(g("proof.test_cmd", "bundle exec rspec {file}"))))
-print("SPEC_DIR=%s" % shlex.quote(str(g("proof.spec_dir", "spec/audit"))))
 print("TIMEOUT_S=%s" % shlex.quote(str(g("proof.timeout_s", 120))))
 print("SBX_MODE=%s" % shlex.quote(str(g("sandbox.mode", "env"))))
 print("DB_URL=%s" % shlex.quote(str(g("sandbox.database_url", ""))))
 print("IMAGE=%s" % shlex.quote(str(g("sandbox.container_image") or "")))
 print("ALLOWLIST=%s" % shlex.quote(",".join(map(str, g("sandbox.env_allowlist", ["PATH","HOME","LANG"])))))
-print("FRAMEWORK=%s" % shlex.quote(str(g("proof.framework", "rspec"))))
-print("TEST_CMD_JEST=%s" % shlex.quote(str(g("proof.test_cmd_jest", ""))))
-print("JEST_DIR=%s" % shlex.quote(str(g("proof.jest_dir", "app/javascript/__audit__"))))
 ') || die "could not read config"
 eval "$config_vars"
 
@@ -119,13 +122,13 @@ if [ "$PTYPE" = "http" ]; then
   emit quarantine harness_missing '[]' null
 fi
 
-# --- per-finding framework: jest proofs (frontend) ---------------------------
-if [ "$PTYPE" = "jest" ]; then
-  if [ -z "$TEST_CMD_JEST" ]; then
-    : > "$log_dir/first_failure.txt"
-    emit quarantine harness_missing '[]' null
-  fi
-  FRAMEWORK=jest TEST_CMD=$TEST_CMD_JEST SPEC_DIR=$JEST_DIR
+# --- framework for this finding (repo-wide, or per-finding frontend) ----------
+plan_vars=$(python3 "$SCRIPT_DIR/prove_gates.py" proof-plan --repo "$repo" --type "$PTYPE" \
+        --fingerprint "$FP" --shell) || die "could not resolve the proof framework"
+eval "$plan_vars"
+if [ -z "$TEST_CMD" ]; then
+  : > "$log_dir/first_failure.txt"
+  emit quarantine harness_missing '[]' null
 fi
 
 # --- sandbox policy (plan 10) -------------------------------------------------
@@ -143,34 +146,40 @@ case "$SBX_MODE" in
 esac
 
 # --- place the spec -----------------------------------------------------------
-case "$FRAMEWORK" in
-  pytest) spec_rel="$SPEC_DIR/test_audit_${FP}.py" ;;
-  jest) spec_rel="$SPEC_DIR/audit_${FP}.test.tsx" ;;
-  *) spec_rel="$SPEC_DIR/audit_${FP}_spec.rb" ;;
-esac
+# SPEC_FILE is relative to the project directory (WORKDIR, usually empty);
+# spec_rel is the same file relative to the worktree root.
+spec_rel="${WORKDIR:+$WORKDIR/}$SPEC_FILE"
 python3 "$SCRIPT_DIR/paths.py" source "$worktree" "$spec_rel" > /dev/null \
   || die "invalid proof destination"
 [ ! -L "$worktree/$spec_rel" ] || die "proof destination is a symlink"
-mkdir -p "$worktree/$SPEC_DIR"
+run_cwd="$worktree${WORKDIR:+/$WORKDIR}"
+[ -d "$run_cwd" ] || die "proof workdir not found in the worktree: $WORKDIR"
+mkdir -p "$(dirname "$worktree/$spec_rel")"
 cp "$proof" "$worktree/$spec_rel"
 # Keep the data path a single shell argument in the operator's command.
-printf -v quoted_spec '%q' "$spec_rel"
+printf -v quoted_spec '%q' "$SPEC_FILE"
 cmd=${TEST_CMD//\{file\}/$quoted_spec}
+# Environment the framework expects for a test run.
+case "$FRAMEWORK" in
+  exunit) env_sets=(--set "MIX_ENV=test") ;;
+  jest|vitest|node-test) env_sets=(--set "NODE_ENV=test" --set "CI=1") ;;
+  *) env_sets=(--set "RAILS_ENV=test") ;;
+esac
 
 run_proof() { # $1: log file -> prints {"exit":N,"network_isolated":bool}
   case "$SBX_MODE" in
     env)
-      python3 "$SCRIPT_DIR/prove_gates.py" run --cwd "$worktree" --log "$1" \
+      python3 "$SCRIPT_DIR/prove_gates.py" run --cwd "$run_cwd" --log "$1" \
         --timeout "$TIMEOUT_S" --scrub --allowlist "$ALLOWLIST" \
-        --set "DATABASE_URL=$DB_URL" --set "RAILS_ENV=test" \
+        --set "DATABASE_URL=$DB_URL" "${env_sets[@]}" \
         --unshare auto --cmd "$cmd" ;;
     container)
       python3 "$SCRIPT_DIR/prove_gates.py" run --cwd "$worktree" --log "$1" \
-        --timeout "$TIMEOUT_S" \
+        --timeout "$TIMEOUT_S" --container-workdir "$WORKDIR" \
         --container-image "$IMAGE" --cmd "$cmd" ;;
     none)
-      python3 "$SCRIPT_DIR/prove_gates.py" run --cwd "$worktree" --log "$1" \
-        --timeout "$TIMEOUT_S" --set "RAILS_ENV=test" --cmd "$cmd" ;;
+      python3 "$SCRIPT_DIR/prove_gates.py" run --cwd "$run_cwd" --log "$1" \
+        --timeout "$TIMEOUT_S" "${env_sets[@]}" --cmd "$cmd" ;;
   esac
 }
 
@@ -194,7 +203,9 @@ if [ "$(jget "$c1" ok)" != "true" ]; then
   emit failed "$reason" '["failed"]' null
 fi
 
-if [ "$(jget "$r1" exit)" != 1 ]; then
+# A red run exits with the framework's own "tests failed" status (RED_EXIT:
+# 1, or 2 for ExUnit); any other status means something else went wrong.
+if [ "$(jget "$r1" exit)" != "$RED_EXIT" ]; then
   emit failed unexpected_exit '["failed"]' null
 fi
 
@@ -205,7 +216,7 @@ printf '%s\n' "$c2" > "$log_dir/check2.json"
 if [ "$(jget "$c2" ok)" != "true" ]; then
   emit failed nondeterministic '["red","failed"]' null flaky-behavior
 fi
-if [ "$(jget "$r2" exit)" != 1 ]; then
+if [ "$(jget "$r2" exit)" != "$RED_EXIT" ]; then
   emit failed unexpected_exit '["red","failed"]' null
 fi
 cmp_out=$(python3 "$SCRIPT_DIR/prove_gates.py" compare "$log_dir/run1.log" "$log_dir/run2.log" --framework "$FRAMEWORK")

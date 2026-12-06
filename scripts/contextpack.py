@@ -39,6 +39,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prove_gates  # noqa: E402
 import state  # noqa: E402
 from paths import source_path
 
@@ -50,6 +51,60 @@ CONTEXT = 5
 
 DEF_RE = re.compile(
     r"^\s*(?:def\s+(?:self\.)?([a-zA-Z_]\w*[?!=]?)|class\s+([A-Z]\w*)|module\s+([A-Z]\w*))")
+# Elixir: functions, macros, guards and delegates by name; a module by its last
+# segment (`AuthPoc.Auth.Sessions` is called as `Sessions.x` behind an alias).
+EX_DEF_RE = re.compile(
+    r"^\s*(?:def(?:p|macro|macrop|guard|guardp|delegate)?\s+([a-z_]\w*[?!]?)"
+    r"|defmodule\s+(?:[A-Z]\w*\.)*([A-Z]\w*))")
+# JavaScript / TypeScript: functions, classes, and bindings that hold a function
+# or a component (`const Foo = () =>`, `const Foo = memo(`, `function useX(`).
+JS_DEF_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:"
+    r"(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)"
+    r"|(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"
+    r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?"
+    r"(?:\(|function\b|<|[A-Za-z_$][\w$]*\s*=>|(?:React\.)?(?:memo|forwardRef|lazy|useCallback)\b))")
+
+ELIXIR_EXT = (".ex", ".exs", ".heex", ".eex")
+JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def language(path: str) -> str:
+    """ruby | elixir | js, from the file name. Ruby is the fallback: its
+    patterns also cover Python's `def` and `class`."""
+    lower = path.lower()
+    if lower.endswith(ELIXIR_EXT):
+        return "elixir"
+    if lower.endswith(JS_EXT):
+        return "js"
+    return "ruby"
+
+
+def def_re(path: str) -> re.Pattern:
+    return {"elixir": EX_DEF_RE, "js": JS_DEF_RE}.get(language(path), DEF_RE)
+
+
+def comment_only(path: str, stripped: str) -> bool:
+    if language(path) == "js":
+        return stripped.startswith(("//", "/*", "*"))
+    return stripped.startswith("#")
+
+
+def project_root(repo: str, rel: str) -> str:
+    """The directory of the project a file belongs to, relative to the repo
+    ("" for the repo root): the nearest ancestor holding a project manifest.
+    A repository may hold several (backend/mix.exs, frontend/package.json)."""
+    markers = {"elixir": ("mix.exs",), "js": ("package.json",)}.get(
+        language(rel), ("Gemfile", "pyproject.toml", "setup.py", "mix.exs", "package.json"))
+    parts = Path(rel).parts[:-1]
+    for depth in range(len(parts), 0, -1):
+        base = "/".join(parts[:depth])
+        if any((Path(repo) / base / m).is_file() for m in markers):
+            return base
+    return ""
+
+ECTO_RE = re.compile(r"\bRepo\.\w+|\bEcto\.(?:Multi|Query|Changeset)\b|\bMulti\.\w+\("
+                     r"|\bfrom\(?\s*\w+\s+in\s+[A-Z(]|\bschema\s+\"\w+\"\s+do\b")
 
 SQL_RE = re.compile(r"\bselect\b.+\bfrom\b|\binsert\s+into\b|\bupdate\s+\w+\s+set\b",
                     re.IGNORECASE | re.DOTALL)
@@ -63,8 +118,10 @@ def route(record: dict) -> str:
         return "expert-tests"
     if category == "bug":
         path = record.get("file", "")
-        if re.search(r"(^|/)app/models/|(^|/)db/|repository", path) \
-           or SQL_RE.search(record.get("evidence_snippet", "")):
+        snippet = record.get("evidence_snippet", "")
+        if re.search(r"(^|/)app/models/|(^|/)db/|repository|(^|/)priv/repo/", path) \
+           or SQL_RE.search(snippet) \
+           or (language(path) == "elixir" and ECTO_RE.search(snippet)):
             return "expert-db"
     return "expert-backend"
 
@@ -73,16 +130,18 @@ def _first_group(m: re.Match) -> str:
     return next(g for g in m.groups() if g)
 
 
-def extract_symbols(lines: list, lo: int, hi: int) -> list:
-    """Definitions inside [lo, hi] (1-based); else innermost enclosing one."""
+def extract_symbols(lines: list, lo: int, hi: int, path: str = "") -> list:
+    """Definitions inside [lo, hi] (1-based); else innermost enclosing one.
+    `path` selects the language's definition syntax."""
+    pattern = def_re(path)
     symbols = []
     for i in range(lo - 1, min(hi, len(lines))):
-        m = DEF_RE.match(lines[i])
+        m = pattern.match(lines[i])
         if m:
             symbols.append(_first_group(m))
     if not symbols:
         for i in range(min(lo - 1, len(lines)) - 1, -1, -1):
-            m = DEF_RE.match(lines[i])
+            m = pattern.match(lines[i])
             if m:
                 symbols.append(_first_group(m))
                 break
@@ -120,7 +179,11 @@ def find_callers(repo: str, symbol: str, flagged_rel: str, lo: int, hi: int,
     args = ["git", "-C", repo, "grep", "-n", "--untracked"]
     if re.fullmatch(r"\w+", symbol):
         args.append("-w")
-    args += ["-e", symbol, "--", "."]
+    # An Elixir or JS/TS symbol is looked up in its own language only: a
+    # repository holding both would otherwise match unrelated same-named code.
+    lang = language(flagged_rel)
+    scope = {"elixir": ELIXIR_EXT, "js": JS_EXT}.get(lang)
+    args += ["-e", symbol, "--"] + ([f"*{ext}" for ext in scope] if scope else ["."])
     args += [f":(exclude){e}" for e in excludes]
     proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode > 1:
@@ -133,9 +196,9 @@ def find_callers(repo: str, symbol: str, flagged_rel: str, lo: int, hi: int,
             continue
         line_no = int(line_s)
         stripped = content.strip()
-        if stripped.startswith("#"):
+        if comment_only(path, stripped):
             continue
-        if DEF_RE.match(content):
+        if def_re(path).match(content):
             continue
         if path == flagged_rel and lo <= line_no <= hi:
             continue
@@ -146,7 +209,9 @@ def find_callers(repo: str, symbol: str, flagged_rel: str, lo: int, hi: int,
 
 
 SECURITY_GLOB_DEFAULTS = ["app/controllers/application_controller.rb",
-                          "app/policies/**", "config/initializers/*auth*"]
+                          "app/policies/**", "config/initializers/*auth*",
+                          "lib/*_web/router.ex", "lib/*_web/plugs/**",
+                          "lib/*_web/endpoint.ex", "src/auth/**", "src/**/*auth*"]
 MAX_EXTRA_FILES = 8
 
 
@@ -161,6 +226,13 @@ def tableize(model: str) -> str:
 
 def table_names(rel: str, file_text: str) -> list:
     names = []
+    if language(rel) == "elixir":
+        # the file's own Ecto schema, then the schemas it queries or builds
+        names += re.findall(r'^\s*schema\s+"(\w+)"\s+do\b', file_text, re.M)
+        for pattern in (r"\bin\s+(?:[A-Z]\w*\.)*([A-Z]\w*)\b", r"%(?:[A-Z]\w*\.)*([A-Z]\w*)\{",
+                        r"\bRepo\.\w+!?\(\s*(?:[A-Z]\w*\.)*([A-Z]\w*)\b"):
+            names += [tableize(m) for m in re.findall(pattern, file_text)]
+        return list(dict.fromkeys(names))
     m = re.match(r"app/models/(.+)\.rb$", rel)
     if m:
         names.append(tableize(m.group(1).replace("/", "_")))
@@ -176,11 +248,21 @@ def table_names(rel: str, file_text: str) -> list:
     return out
 
 
-def schema_blocks(repo: str, tables: list) -> list:
-    """[(title, text)] — create_table / CREATE TABLE sections per table."""
+def schema_blocks(repo: str, tables: list, root: str = "") -> list:
+    """[(title, text)] — create_table / CREATE TABLE sections per table.
+    `root` is the project directory inside the repo ("" for the repo root)."""
     blocks = []
-    schema_rb = source_path(repo, "db/schema.rb")
-    structure = source_path(repo, "db/structure.sql")
+    prefix = root + "/" if root else ""
+    schema_rb = source_path(repo, prefix + "db/schema.rb")
+    structure = source_path(repo, prefix + "db/structure.sql")
+    ecto = source_path(repo, prefix + "priv/repo/structure.sql")
+    if not schema_rb.exists() and not structure.exists() and ecto.exists():
+        text = ecto.read_text(encoding="utf-8", errors="replace")
+        for t in tables:
+            m = re.search(rf'^CREATE TABLE (?:\w+\.)?{re.escape(t)} \(.*?\);', text, re.M | re.S)
+            if m:
+                blocks.append((f"Schema: {t} ({prefix}priv/repo/structure.sql)", m.group(0)))
+        return blocks
     if schema_rb.exists():
         text = schema_rb.read_text(encoding="utf-8", errors="replace")
         for t in tables:
@@ -196,21 +278,25 @@ def schema_blocks(repo: str, tables: list) -> list:
     return blocks
 
 
-def migration_blocks(repo: str, tables: list, limit: int = 3) -> list:
-    mig_dir = source_path(repo, "db/migrate")
-    if not mig_dir.is_dir():
-        return []
+def migration_blocks(repo: str, tables: list, limit: int = 3, root: str = "") -> list:
+    prefix = root + "/" if root else ""
     blocks = []
-    for p in sorted(mig_dir.glob("*.rb"), reverse=True):
-        text = source_path(repo, p).read_text(encoding="utf-8", errors="replace")
-        if any(t in text for t in tables):
-            blocks.append((f"Migration: db/migrate/{p.name}", text))
-            if len(blocks) >= limit:
-                break
+    for sub, pattern in (("db/migrate", "*.rb"), ("priv/repo/migrations", "*.exs")):
+        mig_dir = source_path(repo, prefix + sub)
+        if not mig_dir.is_dir():
+            continue
+        for p in sorted(mig_dir.glob(pattern), reverse=True):
+            text = source_path(repo, p).read_text(encoding="utf-8", errors="replace")
+            if any(t in text for t in tables):
+                blocks.append((f"Migration: {prefix}{sub}/{p.name}", text))
+                if len(blocks) >= limit:
+                    return blocks
     return blocks
 
 
-def security_blocks(repo: str, cfg: dict) -> list:
+def security_blocks(repo: str, cfg: dict, root: str = "") -> list:
+    """Auth files matching `packs.security_globs`, looked up from the repo root
+    and, when the flagged file lives in a nested project, from that project."""
     patterns = cfg.get("packs", {}).get("security_globs", SECURITY_GLOB_DEFAULTS)
     files = []
     for pattern in patterns:
@@ -218,9 +304,11 @@ def security_blocks(repo: str, cfg: dict) -> list:
             raise ValueError("security glob must be repository-relative")
         if pattern.endswith("**"):
             pattern += "/*"
-        for p in sorted(Path(repo).glob(pattern)):
-            if p.is_file():
-                files.append(source_path(repo, p))
+        for base in dict.fromkeys(["", root]):
+            for p in sorted(Path(repo).glob(f"{base}/{pattern}" if base else pattern)):
+                if p.is_file() and "node_modules" not in p.parts \
+                        and source_path(repo, p) not in files:
+                    files.append(source_path(repo, p))
     blocks = []
     for p in files[:MAX_EXTRA_FILES]:
         rel = os.path.relpath(p, Path(repo).resolve())
@@ -228,7 +316,44 @@ def security_blocks(repo: str, cfg: dict) -> list:
     return blocks
 
 
-def mirror_spec_blocks(repo: str, rel: str) -> list:
+def mirror_test_candidates(rel: str, root: str) -> list:
+    """Where the test of an Elixir or JS/TS file conventionally lives."""
+    inner = rel[len(root) + 1:] if root and rel.startswith(root + "/") else rel
+    prefix = root + "/" if root else ""
+    if language(rel) == "elixir":
+        stem = re.sub(r"\.exs?$", "", inner)
+        stem = stem[4:] if stem.startswith("lib/") else stem
+        return [f"{prefix}test/{stem}_test.exs"]
+    path = Path(inner)
+    name = path.name.split(".")[0]
+    below_src = Path(*path.parts[1:-1]) if path.parts[0] in ("src", "app", "lib") else path.parent
+    out = []
+    for ext in ("tsx", "ts", "jsx", "js", "mjs"):
+        for kind in ("test", "spec"):
+            out.append(f"{prefix}{path.parent.as_posix()}/{name}.{kind}.{ext}")
+            out.append(f"{prefix}{path.parent.as_posix()}/__tests__/{name}.{kind}.{ext}")
+            for tests in ("test", "tests", "__tests__"):
+                out.append(f"{prefix}{tests}/{name}.{kind}.{ext}")
+                if below_src.as_posix() != ".":
+                    out.append(f"{prefix}{tests}/{below_src.as_posix()}/{name}.{kind}.{ext}")
+    return [c.replace("/./", "/") for c in dict.fromkeys(out)]
+
+
+def mirror_spec_blocks(repo: str, rel: str, root: str = "") -> list:
+    if language(rel) != "ruby":
+        blocks = []
+        for c in mirror_test_candidates(rel, root):
+            p = source_path(repo, c)
+            if p.is_file():
+                blocks.append((f"Mirror test: {c}", p.read_text(encoding="utf-8", errors="replace")))
+        if not blocks and language(rel) == "elixir":
+            # no exact mirror: tests named after the module (proof_interop_test.exs)
+            base = (Path(repo) / root / "test") if root else Path(repo) / "test"
+            for p in sorted(base.glob(f"**/{Path(rel).stem}_*_test.exs")):
+                c = p.relative_to(Path(repo)).as_posix()
+                blocks.append((f"Mirror test: {c}",
+                               source_path(repo, c).read_text(encoding="utf-8", errors="replace")))
+        return blocks[:2]
     stem = re.sub(r"\.rb$", "", rel)
     candidates = []
     if stem.startswith("app/"):
@@ -250,15 +375,17 @@ def domain_extras(repo: str, record: dict, rel: str, file_text: str, cfg: dict) 
     """[(drop_rank, title, text)] in presentation order. Lower rank drops
     first when over budget: migrations (1), schema (2), auth/specs (3)."""
     r = route(record)
+    root = project_root(repo, rel)
     extras = []
     if r == "expert-db":
         tables = table_names(rel, file_text)
-        extras += [(2, t, x) for t, x in schema_blocks(repo, tables)]
-        extras += [(1, t, x) for t, x in migration_blocks(repo, tables)]
+        extras += [(2, t, x) for t, x in schema_blocks(repo, tables, root)]
+        extras += [(1, t, x) for t, x in migration_blocks(repo, tables, root=root)]
     elif r == "expert-security":
-        extras += [(3, t, x) for t, x in security_blocks(repo, cfg)]
+        extras += [(3, t, x) for t, x in security_blocks(repo, cfg, root)
+                   if not t.endswith(": " + rel)]
     elif r == "expert-tests":
-        extras += [(3, t, x) for t, x in mirror_spec_blocks(repo, rel)]
+        extras += [(3, t, x) for t, x in mirror_spec_blocks(repo, rel, root)]
     return extras
 
 
@@ -280,7 +407,7 @@ def build_pack(repo: str, record: dict) -> tuple:
     hi = max(lo, min(hi, len(lines)))
 
     excludes = state.load_config(repo).get("scope", {}).get("exclude", [])
-    symbols = extract_symbols(lines, lo, hi)
+    symbols = extract_symbols(lines, lo, hi, rel)
 
     head = [f"# Context pack: {record.get('id', rel)}", "",
             "## Candidate", "", "```json",
@@ -290,6 +417,10 @@ def build_pack(repo: str, record: dict) -> tuple:
         else f"window {start}-{end} of {len(lines)} lines"
     head += [f"## Flagged file: {rel} (lines {lo}-{hi} flagged; {scope_note})", "",
              "```", numbered(lines, start, end), "```", ""]
+    # which proof frameworks a sketch may name (operator config, not repository
+    # content); a fixed few lines that do not count against the pack budget
+    harness = ["## Proof harness", "", prove_gates.harness_note(state.load_config(repo)), ""]
+    harness_lines = "\n".join(harness).count("\n") + 1
 
     site_blocks = []
     for symbol in symbols:
@@ -310,6 +441,7 @@ def build_pack(repo: str, record: dict) -> tuple:
             parts += [block, ""]
         for _rank, title, text in kept_extras:
             parts += [f"## {title}", "", "```", text.rstrip(), "```", ""]
+        parts += harness
         dropped = (len(site_blocks) - n_sites) + (len(extras) - len(kept_extras))
         if dropped:
             parts += [f"(truncated: {dropped} block(s) dropped to fit the "
@@ -319,7 +451,7 @@ def build_pack(repo: str, record: dict) -> tuple:
     kept_sites = len(site_blocks)
     kept_extras = list(extras)
     text = assemble(kept_sites, kept_extras)
-    while text.count("\n") + 1 > PACK_LINE_CAP and (kept_sites > 0 or kept_extras):
+    while text.count("\n") + 1 - harness_lines > PACK_LINE_CAP and (kept_sites > 0 or kept_extras):
         if kept_sites > 0:
             kept_sites -= 1  # callers drop first (plan 7.4)
         else:

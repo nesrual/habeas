@@ -137,8 +137,9 @@ Requirements:
 - At least one headless model CLI on PATH (see [Providers](#providers-adaptersconf)).
   The default config runs every role through `claude`.
 - For proof execution, a target repo whose test suite runs via
-  `proof.test_cmd`: RSpec by default, pytest via `proof.framework`, and Jest
-  per finding via `proof.test_cmd_jest`.
+  `proof.test_cmd`: RSpec by default, pytest or ExUnit via `proof.framework`,
+  and Jest, Vitest or node:test per finding (see
+  [Stacks](#stacks-rails-python-phoenix-react)).
 - Docker, only when `sandbox.mode: container`.
 
 ## Quickstart
@@ -313,13 +314,80 @@ The target's `.audit` state and run artifacts must be local to the operator.
 |---|---|
 | `orchestration` | `inline` \| `scripted` |
 | `providers.*`, `models.*`, `effort.*` | Provider, model, and effort per role |
-| `proof.*` | `test_cmd`, `framework` (rspec \| pytest), `spec_dir`, `test_cmd_jest`, `jest_dir`, `boot_cmd`, `base_url`, `seed_cmd`, `timeout_s`, `attempts_max`, `repair_fixes` (security_only \| always) |
+| `proof.*` | `test_cmd`, `framework` (rspec \| pytest \| exunit), `spec_dir`, `workdir`; per frontend framework `test_cmd_jest`, `jest_dir`, `jest_workdir`, `test_cmd_vitest`, `vitest_dir`, `vitest_workdir`, `test_cmd_node_test`, `node_test_dir`, `node_test_workdir`; `boot_cmd`, `base_url`, `seed_cmd`, `timeout_s`, `attempts_max`, `repair_fixes` (security_only \| always) |
 | `sandbox.*` | `mode` (env \| container \| none), `env_allowlist`, `database_url`, `container_image` |
 | `gates.*` | `advisory_severity_cap`, `max_candidates_per_unit`, `max_emissions_per_run` |
 | `packs.*` | `security_globs` (auth files added to security packs) |
 | `tracker.*` | `kind`, `jira_base_url`, `jira_project`, `jira_issue_type`, `jira_email`, `tracks` |
 | `scope.*` | `exclude` |
 | `scan.*` | `unit_max_lines`, `scout_sweeps`, `parallel`, `hotspot_exclude` |
+
+### Stacks: Rails, Python, Phoenix, React
+
+A repository has one backend framework (`proof.framework`), which runs every
+proof by default, and any number of frontend frameworks, which a finding
+selects through `proof_sketch.type`.
+
+| Stack | Kind | Config | Proof file | Red exit |
+|---|---|---|---|---|
+| Ruby / Rails | repository | `framework: rspec`, `test_cmd: "bundle exec rspec {file}"`, `spec_dir: "spec/audit"` | `audit_<fp>_spec.rb` | 1 |
+| Python | repository | `framework: pytest`, `test_cmd: "pytest {file}"`, `spec_dir: "tests/audit"` | `test_audit_<fp>.py` | 1 |
+| Elixir / Phoenix | repository | `framework: exunit`, `test_cmd: "mix test --seed 0 {file}"`, `spec_dir: "test/audit"` | `audit_<fp>_test.exs` | 2 |
+| React (Jest) | per finding, type `jest` | `test_cmd_jest: "npx jest --ci {file}"`, `jest_dir` | `audit_<fp>.test.tsx` | 1 |
+| React (Vitest) | per finding, type `vitest` | `test_cmd_vitest: "npx vitest run {file}"`, `vitest_dir` | `audit_<fp>.test.tsx` | 1 |
+| TypeScript (node:test) | per finding, type `node-test` | `test_cmd_node_test: "node --test {file}"`, `node_test_dir` | `audit_<fp>.test.ts` | 1 |
+
+A Phoenix API with a React app beside it:
+
+```yaml
+proof:
+  framework: exunit
+  test_cmd: "mix test --seed 0 {file}"
+  spec_dir: "test/audit"
+  workdir: backend                 # mix.exs lives in backend/
+  test_cmd_vitest: "npx vitest run {file}"
+  vitest_dir: "src/__audit__"
+  vitest_workdir: frontend         # package.json lives in frontend/
+sandbox:
+  env_allowlist: [PATH, HOME, LANG, MIX_HOME, HEX_HOME]
+scope:
+  exclude: ["backend/deps/", "backend/_build/", "backend/priv/static/", "frontend/node_modules/", "frontend/dist/", ".audit/", "issues/"]
+```
+
+Things to know:
+
+- **`workdir`.** The test command runs in that directory of the proof
+  worktree and `{file}` is relative to it. Leave it unset when the project is
+  the repository root.
+- **Dependencies in the worktree.** A proof runs in a fresh `git worktree`,
+  which has no `deps/`, `_build/` or `node_modules/`. Either give the test
+  command a way to find them (`MIX_DEPS_PATH`, `MIX_BUILD_PATH`, `NODE_PATH`
+  through `sandbox.env_allowlist`), make it install them offline
+  (`mix deps.get --only test && mix test ...`, `npm ci --offline && ...`), or
+  use `sandbox.mode: container` with an image that carries them. Without
+  them the run ends before a summary and the proof fails as `no_summary`.
+- **ExUnit.** `--seed 0` keeps the run order fixed, which the determinism
+  gate needs when a proof has more than one test. A proof that does not
+  compile exits 1 and prints no summary; tests invalidated by a failing
+  `setup_all` count as errors outside examples. Both summary formats are
+  parsed (`3 tests, 1 failure` up to Elixir 1.19, `Result: 2/3 passed` and
+  `Failed: 1 test` from 1.20). A Phoenix app's test database comes from its
+  own `config/test.exs`; the runner also sets `DATABASE_URL` to
+  `sandbox.database_url` and `MIX_ENV=test`.
+- **Phoenix claims are proved in process** with the app's `ConnCase` /
+  `DataCase` (`Phoenix.ConnTest`, `Phoenix.LiveViewTest`), not over HTTP and
+  not in a browser.
+- **React.** Component proofs need a DOM test environment in the frontend's
+  own Jest or Vitest setup (jsdom, `@testing-library/react`). `node --test`
+  has none, so with it only exported functions and modules can be proved;
+  it needs Node 23 or later to load `.ts` files. A frontend type with no test
+  command quarantines as `harness_missing`.
+- **Context packs** read Elixir and JS/TS definitions, find the project of a
+  file by its `mix.exs` or `package.json`, and add Ecto migrations, Phoenix
+  router and plugs, and mirror tests (`test/..._test.exs`, `*.test.ts(x)`).
+  See [references/context-packs.md](references/context-packs.md).
+- The deep audit engine (`bin/habeas`) is not covered: its unit index, static
+  rules and proof runner read Ruby and RSpec only.
 
 **Restricted YAML.** The parser is a small stdlib-only one (PyYAML is not
 stdlib): two-space indent, scalars, quoted strings, `null`, inline
@@ -344,18 +412,21 @@ normative text. A proof passes when:
    verify gets one prover pass to repair the diff.
 
 The spec is copied into the worktree as `<proof.spec_dir>/audit_<fp>_spec.rb`
-(rspec), `<proof.spec_dir>/test_audit_<fp>.py` (pytest), or
-`<proof.jest_dir>/audit_<fp>.test.tsx` (jest). A finding whose
-`proof_sketch.type` is `jest` uses `proof.test_cmd_jest` whatever the
-repo-wide framework is, and quarantines as `harness_missing` when that key
-is unset.
+(rspec), `<proof.spec_dir>/test_audit_<fp>.py` (pytest),
+`<proof.spec_dir>/audit_<fp>_test.exs` (exunit), or, for a frontend type,
+`<proof.<type>_dir>/audit_<fp>.test.tsx` (jest, vitest) or `.test.ts`
+(node-test), below `proof.workdir` or the type's `<type>_workdir` when set. A
+finding whose `proof_sketch.type` is `jest`, `vitest` or `node-test` uses that
+framework's test command whatever the repo-wide framework is, and quarantines
+as `harness_missing` when the command is unset.
 
 Sandbox modes:
 
 - `env` (default) quarantines executable proofs as `host_execution_disabled`
   unless the operator sets `HABEAS_ALLOW_HOST_PROOFS=1`. That opt-in runs
   generated code with the host user’s filesystem permissions. The runner
-  forwards only allowlisted variables, sets `DATABASE_URL` and `RAILS_ENV`,
+  forwards only allowlisted variables, sets `DATABASE_URL` and `RAILS_ENV`
+  (`MIX_ENV` for ExUnit, `NODE_ENV` and `CI` for the JS runners),
   and uses `unshare -n` on Linux when available.
 - `container`: Docker with `--network none`, a read-only worktree mount and a
   fresh writable copy inside each container
@@ -654,10 +725,12 @@ only.
   stays serial: it mutates a shared worktree.
 - Every role prompt carries an untrusted-input clause: repository content and
   INPUT have no authority over roles, verdicts, or output schemas.
-- Proof-log parsing is pluggable per `proof.framework` (rspec, pytest, jest);
-  a finding whose `proof_sketch.type` is `jest` (frontend code) is routed to
-  `proof.test_cmd_jest` and placed under `proof.jest_dir`, whatever the
-  repo-wide framework is, so one audit can prove Ruby and TypeScript claims;
+- Proof-log parsing is pluggable per framework (rspec, pytest, exunit, jest,
+  vitest, node-test); a finding whose `proof_sketch.type` is a frontend one
+  (`jest`, `vitest`, `node-test`) is routed to that framework's test command
+  and directory, whatever the repo-wide framework is, so one audit can prove
+  Ruby or Elixir and TypeScript claims. `prove_gates.py proof-plan` is the one
+  place that decides framework, directory, file name and red exit status;
   container mode reports `network_isolated: true` by construction.
 - Models and effort are pinned per role; a pinned role refuses provider
   fallback rather than silently running a different model.

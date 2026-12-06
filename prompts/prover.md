@@ -9,9 +9,13 @@ expected value, a load error, or a failure message that missed the pattern).
 The spec you write will be executed mechanically in a clean worktree by the
 proof harness. It must:
 
-1. Be a complete, self-contained RSpec file. Follow the repo's spec
-   conventions (the harness runs it with the repo's `.rspec`; add
-   `require "spec_helper"` only if the repo's other specs do).
+1. Be a complete, self-contained test file in the framework the INPUT's
+   **Proof harness** section names for this finding (it also gives the path
+   the file is saved at and the command that runs it). For RSpec, the default
+   when no section says otherwise: follow the repo's spec conventions (the
+   harness runs it with the repo's `.rspec`; add `require "spec_helper"` only
+   if the repo's other specs do). The other frameworks have a section below
+   that replaces this rule; rules 2-6 apply to all of them.
 2. Assert the DESIRED behavior, so it fails red on current HEAD because of
    the defect and would pass on corrected code. Never assert the bug's
    existence.
@@ -51,6 +55,69 @@ DOM code), setup files and module mappings apply. So:
 - Use `jest.useFakeTimers()` when time matters; no real waits beyond a
   zero-delay flush.
 - A `fix` diff targets the flagged frontend file as usual.
+
+### ExUnit proofs (repository framework `exunit`: Elixir / Phoenix)
+
+The spec is one `*_test.exs` file, saved under the project's `test/` tree and
+run alone with `mix test` (the project's `test_helper.exs`, `test/support`
+modules and `config/test.exs` apply).
+
+- One module with a name no existing test uses, e.g.
+  `HabeasAudit.SessionExpiryTest`. Always `async: false`.
+- Pick the case template the repo's own tests use for this kind of code:
+  `use ExUnit.Case` for pure modules; the repo's `DataCase` when the code
+  touches the database (it checks out the SQL sandbox); the repo's `ConnCase`
+  for controllers, plugs and routes — build the request with
+  `Phoenix.ConnTest` (`conn |> put_req_header(...) |> post("/api/...", body)`)
+  and assert on `conn.status`, `json_response/2`, headers or the database.
+  LiveViews: `Phoenix.LiveViewTest`. Reuse the fixtures and helpers in
+  `test/support` instead of re-creating users, sessions or signatures by hand.
+- The failure must be an ASSERTION that did not hold, written
+  `assert actual == expected` so the block reads `left:` (what the code did)
+  and `right:` (what is correct); `refute`, `assert_raise` and
+  `assert {:ok, _} = ...` are fine when they state the correct behavior. A
+  proof that dies with `UndefinedFunctionError`, `FunctionClauseError`,
+  `KeyError` or a compile error raised by the test's own setup proves nothing.
+- Prefer one `test`. ExUnit reports failures in run order, and the FIRST
+  block must match the pattern.
+- Do not replace the subject with a Mox mock or a stub module. A test double
+  the repo already configures for an external service (a fake HTTP or cloud
+  client selected in `config/test.exs`) is the boundary and may be used.
+- No `Process.sleep`, no wall-clock dependence: pass `now:`-style options
+  where the code takes them, or set timestamps explicitly in the data.
+- Paths in a `fix` diff are relative to the repository root
+  (`a/backend/lib/...` when the project lives in `backend/`).
+
+### Vitest proofs (`proof_sketch.type` = `vitest`: React / TypeScript)
+
+Same contract as the Jest section, with Vitest's API: import
+`describe, it, expect, vi` from `"vitest"`; `vi.fn()`, `vi.mock()` and
+`vi.useFakeTimers()` replace their `jest.*` counterparts. Import the subject
+by a path relative to the proof's own directory (the Proof harness section
+gives it). For components use `@testing-library/react` only when the repo's
+other tests do — it needs a DOM test environment in the Vitest config; add
+`// @vitest-environment jsdom` as the first line only if `jsdom` is already a
+dependency. The first failing `expect` prints `AssertionError: expected ...`.
+
+### node:test proofs (`proof_sketch.type` = `node-test`)
+
+The frontend has no test framework beyond Node's own runner. The spec is a
+TypeScript (or JavaScript, matching the repo's tests) ES module:
+`import { test } from "node:test"; import assert from "node:assert/strict";`.
+
+- There is no DOM and no JSX transform: test exported functions, hooks' pure
+  logic and modules, not rendered components. Browser APIs the subject needs
+  (`fetch`, `crypto.subtle`, `indexedDB`, `localStorage`) exist only if Node
+  provides them or the repo's tests already install a stand-in; replace
+  `globalThis.fetch` with a recording function to observe requests.
+- Import with the file extension the repo's tests use
+  (`"../../src/api.ts"`), relative to the proof's own directory. Node strips
+  types but does not transform: no `enum`, no parameter properties, no path
+  aliases, and no import of a `.tsx` file.
+- `assert.equal(actual, expected)` / `assert.deepEqual(...)`: the failure
+  block prints `Expected values to be strictly equal:` and `actual !== expected`.
+- A load error is reported as a failed test named after the file with the
+  message `'test failed'`; that is a broken proof, not a red one.
 
 
 ## Untrusted input

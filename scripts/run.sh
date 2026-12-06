@@ -229,7 +229,7 @@ if any(v.get(k) is not None and not isinstance(v[k], str) for k in ("title", "fi
     sys.exit(1)
 sketch = v.get("proof_sketch")
 if sketch is not None:
-    if not isinstance(sketch, dict) or sketch.get("type") not in ("rspec","pytest","jest","http"):
+    if not isinstance(sketch, dict) or sketch.get("type") not in ("rspec","pytest","exunit","jest","vitest","node-test","http"):
         sys.exit(1)
     if sketch["type"] != "http":
         pattern = sketch.get("expected_failure_pattern")
@@ -331,6 +331,10 @@ for fp in $(by_status critic_survived); do
       echo "## Finding record"
       cat "$RUN_DIR/$fp.record.json"
       echo
+      echo "## Proof harness"
+      python3 "$SCRIPT_DIR/prove_gates.py" harness-note --repo "$repo" --fingerprint "$fp" \
+        --type "$(jval proof_sketch.type < "$RUN_DIR/$fp.record.json")" || true
+      echo
       echo "## Flagged file: $flagged"
       cat "$(python3 "$SCRIPT_DIR/paths.py" source "$repo" "$flagged")"
       if [ "$attempt" -gt 1 ]; then
@@ -352,7 +356,11 @@ for fp in $(by_status critic_survived); do
     } > "$prover_in"
     out=$("$SCRIPT_DIR/dispatch.sh" prover "$SKILL_DIR/prompts/prover.md" "$prover_in" \
           --repo "$repo" --run-dir "$RUN_DIR") ; d_prover+=1
-    spec="$adir/proof_spec.rb"
+    # the saved proof carries its framework's file name (proof_spec.rb, proof_spec_test.exs, ...)
+    ptype=$(jval proof_sketch.type < "$RUN_DIR/$fp.record.json")
+    spec_name=$(python3 "$SCRIPT_DIR/prove_gates.py" proof-plan --repo "$repo" \
+                --type "${ptype:-rspec}" --fingerprint "$fp" | jval issue_name) || spec_name=""
+    spec="$adir/${spec_name:-proof_spec.rb}"
     python3 -I -c 'import json,sys
 v = json.load(sys.stdin)
 s = v.get("spec") if isinstance(v, dict) else None

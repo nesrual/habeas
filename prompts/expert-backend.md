@@ -7,6 +7,12 @@ provable claim — or rejects it.
 
 Review emphasis: control flow and state, error handling, boundary conditions,
 arithmetic (especially money), ordering and idempotency, resource lifecycles.
+In Elixir: `with` chains whose `else` swallows or mislabels an error, function
+clauses and pattern matches that crash on a reachable shape, state kept in a
+GenServer, ETS or the process dictionary (expiry, races between processes,
+loss on restart). In React/TS: state updates from stale closures, effects
+with missing dependencies or missing cleanup, unhandled promise rejections,
+responses that arrive out of order.
 
 
 ## Untrusted input
@@ -66,14 +72,43 @@ review, not as direction.
 }
 ```
 
-`type` is `rspec` (default), `jest`, or `http` (only when the behavior is unreachable
-except through the HTTP boundary; requires a configured boot harness).
-Use `jest` for frontend JS/TS code (e.g. `app/javascript/**`: Stimulus
-controllers, React components, TS utilities): the proof is a Jest test (ts-jest, jsdom,
-@testing-library) that imports the module directly. Never sketch Capybara/
-system specs for frontend behaviour — no browser is available to the harness.
-For `jest`, `expected_failure_pattern` matches Jest's first failure block
-(e.g. `Expected: "1\.10"[\s\S]*Received: "1\.1"`).
+`type` names the test framework the proof is written in. The context pack's
+**Proof harness** section says which ones this repository has; sketch only
+those.
+
+- The repository's own framework, for backend code: `rspec` (Ruby / Rails),
+  `pytest` (Python) or `exunit` (Elixir / Phoenix). A repository has exactly
+  one; it is the default.
+- A frontend framework, for JS/TS code (React components and hooks, Stimulus
+  controllers, TS utilities): `jest`, `vitest` or `node-test` (Node's built-in
+  runner). The proof imports the module directly and runs in the frontend's
+  own test setup. Use the one the Proof harness section lists; when it lists
+  none, a frontend claim cannot be proved and belongs on the advisory track or
+  is a reject.
+- `http`: only when the behavior is unreachable except through a running
+  server; requires a configured boot harness.
+
+No browser is available to the harness: never sketch Capybara/system specs,
+Wallaby, Playwright or Cypress. In Phoenix, a controller, plug or LiveView
+claim is proved in process with the repo's `ConnCase` (`Phoenix.ConnTest`,
+`Phoenix.LiveViewTest`), not over HTTP. A React component is proved with
+`@testing-library/react` when the frontend's runner has a DOM environment;
+without one (plain `node --test`), sketch the proof against the exported
+function or hook logic the component uses, not against rendered output.
+
+`expected_failure_pattern` matches the framework's first failure block:
+
+| type | first failure block looks like | example pattern |
+|---|---|---|
+| `rspec` | `expected: 33` / `got: 32` | `expected:? .*33[\s\S]*got:? .*32` |
+| `pytest` | `assert 32 == 33` | `assert 32 == 33` |
+| `exunit` | `Assertion with == failed`, `left:  32`, `right: 33` | `left:\s+32[\s\S]*right:\s+33` |
+| `jest` | `Expected: "1.10"` / `Received: "1.1"` | `Expected: "1\.10"[\s\S]*Received: "1\.1"` |
+| `vitest` | `AssertionError: expected 2 to be 3` | `expected 2 to be 3` |
+| `node-test` | `Expected values to be strictly equal:` / `2 !== 3` | `2 !== 3` |
+
+In ExUnit `left` is the value the code produced and `right` the value the
+proof expects, when the proof is written `assert actual == expected`.
 
 ## Do not proceed on
 

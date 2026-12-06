@@ -15,7 +15,7 @@ models:                          # model per role, passed to the adapter as {mod
                                  #   falls back to another provider. See references/models.md
   scout: claude-sonnet-5-5       # high volume, broad recall
   expert: claude-opus-5-5        # judgment: failure scenario + proof sketch (all expert-* routes)
-  prover: claude-opus-5-5        # writes the RSpec/Jest proof + fix diff
+  prover: claude-opus-5-5        # writes the proof test (RSpec, pytest, ExUnit, Jest, Vitest, node:test) + fix diff
   critic: claude-fable-5-2       # adversarial; must differ from models.expert
   proof_review: claude-sonnet-5-5  # checks the spec proves the claim
 effort:                          # reasoning effort per role ({effort_args}); null => model default
@@ -25,12 +25,27 @@ effort:                          # reasoning effort per role ({effort_args}); nu
   critic: high
   proof_review: medium
 proof:
+  # The repository's own framework runs every proof that is not a per-finding frontend one.
+  #   Rails:   framework rspec,  test_cmd "bundle exec rspec {file}",  spec_dir "spec/audit"
+  #   Python:  framework pytest, test_cmd "pytest {file}",             spec_dir "tests/audit"
+  #   Phoenix: framework exunit, test_cmd "mix test --seed 0 {file}",  spec_dir "test/audit"
   test_cmd: "bundle exec rspec {file}"
-  framework: rspec               # rspec | pytest — governs log parsing and proof-spec naming
-  spec_dir: "spec/audit"         # where proof specs are placed inside the worktree
-  test_cmd_jest: null            # e.g. "npx jest --ci {file}"; findings with proof_sketch.type jest
-                                 #   run with this + the jest parser; null => they quarantine
-  jest_dir: "app/javascript/__audit__"  # where jest proofs land (must match jest testMatch/roots)
+  framework: rspec               # rspec | pytest | exunit — governs log parsing and proof naming
+  spec_dir: "spec/audit"         # where proofs are placed, relative to workdir
+  workdir: null                  # project directory inside the repo when it is not the root
+                                 #   (e.g. "backend"); test_cmd runs there and {file} is relative to it
+  # Frontend frameworks are chosen per finding by proof_sketch.type; each needs its test
+  # command (null => those findings quarantine as harness_missing), a directory the runner's
+  # own config picks tests up from, and optionally the frontend's project directory.
+  test_cmd_jest: null            # e.g. "npx jest --ci {file}"
+  jest_dir: "app/javascript/__audit__"  # must match jest testMatch/roots
+  jest_workdir: null
+  test_cmd_vitest: null          # e.g. "npx vitest run {file}"
+  vitest_dir: "src/__audit__"    # must match vitest `include`
+  vitest_workdir: null           # e.g. "frontend"
+  test_cmd_node_test: null       # node:test, e.g. "node --test {file}"
+  node_test_dir: "test/audit"
+  node_test_workdir: null
   boot_cmd: null                 # e.g. "bin/rails server -e test -p {port}"; null => HTTP claims quarantine
   base_url: null                 # e.g. "http://localhost:{port}"
   seed_cmd: null                 # synthetic fixtures only; never production copies
@@ -39,7 +54,7 @@ proof:
   repair_fixes: security_only    # always => proved bugs with unverified fix diffs get one prover repair pass
 sandbox:
   mode: env                      # env requires HABEAS_ALLOW_HOST_PROOFS=1; container runs in Docker; none requires explicit acknowledgment
-  env_allowlist: [PATH, HOME, LANG, GEM_HOME, GEM_PATH, BUNDLE_PATH]
+  env_allowlist: [PATH, HOME, LANG, GEM_HOME, GEM_PATH, BUNDLE_PATH]   # Elixir: add MIX_HOME, HEX_HOME when they are set
   database_url: "postgres://localhost/habeas_throwaway"
   container_image: null          # required when mode: container
 gates:
@@ -47,7 +62,10 @@ gates:
   max_candidates_per_unit: 8
   max_emissions_per_run: 5
 packs:
-  security_globs: ["app/controllers/application_controller.rb", "app/policies/**", "config/initializers/*auth*"]
+  # auth files added to security packs; looked up from the repo root and from the flagged
+  # file's own project directory (the nearest mix.exs / package.json / Gemfile). Rails,
+  # Phoenix and React conventions by default; first 8 matches are used
+  security_globs: ["app/controllers/application_controller.rb", "app/policies/**", "config/initializers/*auth*", "lib/*_web/router.ex", "lib/*_web/plugs/**", "lib/*_web/endpoint.ex", "src/auth/**"]
 tracker:
   kind: null                     # null disables; "jira" pushes emitted findings as tickets
   jira_base_url: null            # e.g. "https://yourorg.atlassian.net"
@@ -56,9 +74,9 @@ tracker:
   jira_email: null               # or env JIRA_EMAIL; token ONLY via env JIRA_API_TOKEN
   tracks: [provable, advisory]   # which finding tracks become tickets
 scope:
-  exclude: ["vendor/", "node_modules/", "db/schema.rb", "tmp/", "log/", ".audit/", "issues/"]
+  exclude: ["vendor/", "node_modules/", "db/schema.rb", "tmp/", "log/", ".audit/", "issues/", "deps/", "_build/", "priv/static/", "dist/"]
 scan:
   unit_max_lines: 500            # soft cap on lines of focus per run
   scout_sweeps: 1                # independent scout passes per run (union via dedupe); raise for recall
   parallel: 4                    # concurrent expert/critic dispatches (state writes stay serial)
-  hotspot_exclude: ["spec/", "test/", "features/", "public/", "docs/", "doc/", "bin/", "node_modules/", "Gemfile.lock", "yarn.lock", "package-lock.json", "db/structure.sql"]
+  hotspot_exclude: ["spec/", "test/", "features/", "public/", "docs/", "doc/", "bin/", "node_modules/", "Gemfile.lock", "yarn.lock", "package-lock.json", "db/structure.sql", "mix.lock", "deps/", "_build/", "priv/static/", "dist/"]
