@@ -77,8 +77,8 @@ provers:
   concurrency_repeat: 10            # for the concurrency lens
   concurrency_min_red: 3
   browse:                           # what a scripted prover may look at in the audit clone, read-only
-    max_steps: 12                   # model calls per attempt: read, list, search, then submit or decline
-    max_chars: 120000               # stop handing out more file content after this much
+    max_steps: 8                    # model calls per attempt: read, list, search, then submit or decline
+    max_chars: 60000                # stop handing out more file content after this much
     allow: ["**/*.rb", "**/*.rake", "**/*.yml", "**/*.yaml", "**/*.md", "**/Gemfile", "bin/*"]
     deny: []                        # added to the built-in list (fixtures, cassettes, keys, certificates, .env, credentials, seeds)
 

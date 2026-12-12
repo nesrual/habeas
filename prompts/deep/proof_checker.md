@@ -10,6 +10,10 @@ code and passes once the fix is applied. You answer two questions.
 Answer `accept` only when both answers are yes. Otherwise answer `reject` and
 say which question failed.
 
+Be brief. The whole answer is the verdict, the severity and a one-sentence
+`reason`. Do not restate the code or the logs in your reasoning and do not write
+an essay: the complete answer fits in well under a hundred words.
+
 Also rate the severity of the defect with this rubric:
 {{rubric}}
 

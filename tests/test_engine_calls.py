@@ -59,6 +59,12 @@ class OneCall(unittest.TestCase):
         self.assertIn("Every record lookup is scoped.", body["messages"][0]["content"])
         self.assertIn("=== lib/unit0.rb (lines 1-5) ===", body["messages"][1]["content"])
 
+    def test_max_output_tokens_caps_the_completion(self):
+        ws, server, row, _ = self.call(lambda b, n: {"kind": "valid"},
+                                       mutate=lambda m, r: m["seats"]["finder"][0].update(max_output_tokens=1234))
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(server.requests[0]["body"]["max_tokens"], 1234)
+
     def test_raw_log_holds_the_exchange_but_no_key(self):
         ws, server, row, _ = self.call(lambda b, n: {"kind": "valid"})
         self.assertEqual(server.requests[0]["headers"]["Authorization"], "Bearer sk-test-secret-value")

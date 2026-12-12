@@ -56,6 +56,11 @@ def build_body(seat: dict, provider: dict | None, messages: list, effort: str | 
     body: dict = {"model": seat["model"], "messages": messages}
     if effort:
         body["reasoning"] = {"effort": effort}
+    if seat.get("max_output_tokens"):
+        # A hard cap on the whole completion (reasoning plus answer) for roles whose answer is
+        # small but whose reasoning balloons: the Gemini proof checker wrote ~16,000 reasoning
+        # tokens per check at high effort. `max_tokens` is the OpenAI-compatible name.
+        body["max_tokens"] = seat["max_output_tokens"]
     if provider:
         body["provider"] = provider
     if schema and seat.get("json_schema", True):

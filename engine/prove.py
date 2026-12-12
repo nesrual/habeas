@@ -119,7 +119,7 @@ def _attempt(conn, cfg, run_dir, seat, cid, attempt, feedback, agg, retry_errors
     bc = cfg.get("provers.browse") or {}
     can_browse = seat.get("browse", True) and not seat.get("non_sensitive_only")
     max_steps = int(bc.get("max_steps") or 8) if can_browse else 1
-    budget = int(bc.get("max_chars") or 80000)
+    budget = int(bc.get("max_chars") or 60000)
     repo = Path(ledger.run(conn)["repo_path"])
     with verify.clone_read(run_dir):
         browser = browse.Browser(repo, cfg)

@@ -128,9 +128,10 @@ seats:
 
   proof_checker:
     # a refused proof check goes to the other checker seat instead (it must stay outside the prover's lab)
-    # effort medium (2026-12-12): at high, Carbon wrote about 16,000 reasoning tokens per check
-    - { id: proof-checker,     lab: google, endpoint: openrouter, model: google/gemini-4-carbon, effort: medium, refusal_fallback: false }
-    - { id: proof-checker-alt, lab: openai, endpoint: openrouter, model: openai/gpt-6.2-sol,     effort: high, refusal_fallback: false }
+    # effort medium (2026-12-12): at high, Carbon wrote about 16,000 reasoning tokens per check;
+    # max_output_tokens caps the completion (reasoning plus answer) so the worst case stays bounded.
+    - { id: proof-checker,     lab: google, endpoint: openrouter, model: google/gemini-4-carbon, effort: medium, max_output_tokens: 4000, refusal_fallback: false }
+    - { id: proof-checker-alt, lab: openai, endpoint: openrouter, model: openai/gpt-6.2-sol,     effort: high,   max_output_tokens: 4000, refusal_fallback: false }
 
   writer:
     - { id: writer, lab: anthropic, endpoint: openrouter, model: anthropic/claude-haiku-5.5 }
