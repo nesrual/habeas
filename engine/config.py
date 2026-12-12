@@ -72,6 +72,12 @@ class Config:
         host = urlparse(str(ep.get("base_url") or "")).hostname or ""
         return seat.get("endpoint") == "openrouter" or host.endswith("openrouter.ai")
 
+    @property
+    def single_lab(self) -> bool:
+        """models.yaml `single_lab: true`: every seat may come from one lab. The rules that
+        ask for two labs are off, and a proof may be checked by the lab that wrote it."""
+        return self.models.get("single_lab") is True
+
     def provider(self, seat: dict) -> dict | None:
         if not self.is_openrouter(seat):
             return None
@@ -135,15 +141,24 @@ class Config:
                 if seat.get("open_weights") and self.is_openrouter(seat) and not only:
                     errs.append(f"{where}: open_weights on openrouter needs a provider.only list")
 
+        single = self.models.get("single_lab", False)
+        if not isinstance(single, bool):
+            errs.append("models.single_lab: must be true or false")
         critic_labs = {s.get("lab") for s in self.seats("critic")}
-        if len(critic_labs) < 2:
-            errs.append("critic: needs seats from at least two labs")
         prover_labs = {s.get("lab") for s in self.seats("prover")}
-        if len(prover_labs) < 2:
-            errs.append("prover: needs enabled seats from at least two labs")
         checker_labs = {s.get("lab") for s in self.seats("proof_checker")}
-        if not checker_labs - prover_labs:
-            errs.append("proof_checker: needs a seat from a lab other than the provers' labs")
+        if single is True:
+            # the owner's switch: one lab holds every seat, so the rules below cannot be met
+            for role in ("critic", "prover", "proof_checker"):
+                if not self.seats(role):
+                    errs.append(f"{role}: needs an enabled seat")
+        else:
+            if len(critic_labs) < 2:
+                errs.append("critic: needs seats from at least two labs")
+            if len(prover_labs) < 2:
+                errs.append("prover: needs enabled seats from at least two labs")
+            if not checker_labs - prover_labs:
+                errs.append("proof_checker: needs a seat from a lab other than the provers' labs")
 
         for role in ("merger", "merge_auditor"):
             if not self.seats(role):
@@ -168,6 +183,11 @@ class Config:
                     errs.append(f"seat {seat.get('id')}: effort_schedule shorter than runs_per_finder")
         if self.get("critics.drop_rule") != "unanimous":
             errs.append("run.critics.drop_rule: the only allowed value is unanimous")
+        if self.get("critics.mode", "sequential") not in ("sequential", "panel"):
+            errs.append("run.critics.mode: must be sequential or panel")
+        v = self.get("provers.max_provers_per_cluster", 2)
+        if not (v in (None, "all") or (isinstance(v, int) and not isinstance(v, bool) and v >= 0)):
+            errs.append("run.provers.max_provers_per_cluster: must be a number of provers or `all`")
         for lens in self.get("quarantine.lenses") or []:
             if lens not in self.lenses:
                 errs.append(f"run.quarantine.lenses: unknown lens {lens}")

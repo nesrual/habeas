@@ -61,10 +61,15 @@ merge:
 
 critics:
   drop_rule: unanimous              # the only allowed value
+  # sequential: critics are asked one after another, in the order of models.yaml, and a cluster
+  # leaves the panel at the first verdict that is not `refute` (it can no longer be dropped).
+  # panel: every critic judges every cluster. Same outcome, about three times the calls.
+  mode: sequential
 
 provers:
   rule: any_valid
   max_attempts_per_prover: 2
+  max_provers_per_cluster: 2        # the first prover and one second opinion; `all` lets every prover try
   timeout_minutes: 10
   max_fix_lines: 40
   max_fix_files: 3

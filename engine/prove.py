@@ -27,7 +27,7 @@ def _seat(cfg, seat_id: str) -> dict:
 
 def queue(conn, cfg, seat_id: str) -> list[str]:
     """Upheld clusters this prover can still work on: most raising labs first,
-    then most critic support."""
+    then most critic support (at most 1 when the critics are asked one after another)."""
     labs = {s["id"]: s.get("lab") for role in ("finder", "trial_finder") for s in cfg.seats(role, True)}
     out = []
     for k in conn.execute("SELECT cluster_id FROM clusters WHERE state = 'upheld'").fetchall():
@@ -66,9 +66,10 @@ def brief_parts(conn, cfg, cluster_id: str, feedback: str = "") -> dict:
 def next_brief(conn, cfg, run_dir, seat_id: str) -> dict | None:
     _seat(cfg, seat_id)
     q = queue(conn, cfg, seat_id)
-    if not q:
+    # take a place on the cluster: another prover may have filled the last one since the queue was read
+    cid = next((c for c in q if verify.take_place(conn, cfg, c, seat_id)), None)
+    if cid is None:
         return None
-    cid = q[0]
     parts = brief_parts(conn, cfg, cid)
     attempt = conn.execute("SELECT COALESCE(MAX(attempt), 0) FROM proofs WHERE cluster_id = ? AND prover_seat = ?",
                            (cid, seat_id)).fetchone()[0] + 1
@@ -126,9 +127,14 @@ def _attempt(conn, cfg, run_dir, seat, cid, attempt, feedback, agg, retry_errors
     system = parts["system"] + browse.PROTOCOL.replace("{{schema}}", json.dumps(schema.PROVER, indent=1)) \
         .replace("{{max_steps}}", str(max_steps))
     with verify.clone_read(run_dir):
-        transcript = _related_material(conn, cfg, parts["cluster"]) if can_browse else ""
+        related = _related_material(conn, cfg, parts["cluster"]) if can_browse else ""
+    # The attempt is one conversation: the brief, then the model's action and its result, step
+    # by step. Each call repeats the one before it and adds to the end, and the step note is a
+    # separate tail, so everything before the newest result is billed at the cached rate.
+    turns = [{"role": "user", "content": parts["user"] + related}]
+    shown = len(related)
     for step in range(1, max_steps + 1):
-        last = step == max_steps or len(transcript) > budget
+        last = step == max_steps or shown > budget
         note = ("\nThis is your last step: answer with action `submit` or `decline`.\n" if last
                 else f"\nStep {step} of {max_steps}. Two steps are left after this one: stop exploring"
                      " and prepare your submission.\n" if step == max_steps - 2
@@ -138,11 +144,12 @@ def _attempt(conn, cfg, run_dir, seat, cid, attempt, feedback, agg, retry_errors
         if last:
             step_schema = json.loads(json.dumps(schema.PROVER))
             step_schema["properties"]["action"]["enum"] = ["submit", "decline"]
-        user = parts["user"] + transcript + note
+        user = [dict(t) for t in turns]
+        user[-1]["tail"] = note
         spec = CallSpec(
             role="prover", seat=seat, prompt_version=parts["version"],
             messages=lambda user=user: (system, user),
-            subject_hash=hashlib.sha256(f"{cid}|{attempt}|{step}|{user}".encode()).hexdigest(),
+            subject_hash=hashlib.sha256(f"{cid}|{attempt}|{step}|{json.dumps(user)}".encode()).hexdigest(),
             unit_id=parts["cluster"]["unit_id"], lens=parts["cluster"]["lens"], run_index=attempt,
             effort=seat.get("effort"), schema=step_schema, schema_name="prover_output",
             extra={"fallback_for": fallback_for} if fallback_for else {})
@@ -175,7 +182,9 @@ def _attempt(conn, cfg, run_dir, seat, cid, attempt, feedback, agg, retry_errors
                                      "test_package": (parsed.get("test_package") or "").strip() or None}
             if last:
                 return "error", {"reason": f"submission not usable: {problem}"}
-            transcript += f"\n[step {step}] Your submission was not usable: {problem}. Correct it and submit again.\n"
+            turns += [{"role": "assistant", "content": json.dumps(parsed)},
+                      {"role": "user", "content": f"[step {step}] Your submission was not usable: {problem}."
+                                                  " Correct it and submit again.\n"}]
             continue
         if last:
             return "error", {"reason": f"no submission within {max_steps} steps"}
@@ -186,7 +195,10 @@ def _attempt(conn, cfg, run_dir, seat, cid, attempt, feedback, agg, retry_errors
                 out = browser.list(parsed["paths"])
             else:
                 out = browser.search(parsed["query"], parsed["paths"])
-        transcript += f"\n[step {step}] You asked to {action} {parsed['paths'] or parsed['query']!r}:\n{out}\n"
+        shown += len(out)
+        turns += [{"role": "assistant", "content": json.dumps(parsed)},
+                  {"role": "user", "content": f"[step {step}] You asked to {action}"
+                                              f" {parsed['paths'] or parsed['query']!r}:\n{out}\n"}]
     return "error", {"reason": "no submission"}
 
 
@@ -247,6 +259,9 @@ def run_scripted(conn, cfg, run_dir, args: dict) -> dict:
         todo = todo[:int(args["max_clusters"])]
     halted = False
     for cid in todo:
+        if not verify.take_place(conn, cfg, cid, seat["id"]):
+            out["left_to_others"] = out.get("left_to_others", 0) + 1
+            continue            # other provers filled the cluster's places since the queue was read
         out["clusters"] += 1
         feedback = ""
         while not verify.exhausted(conn, cfg, cid, seat["id"]) and \
@@ -310,5 +325,6 @@ def run_scripted(conn, cfg, run_dir, args: dict) -> dict:
 
 def lines(s: dict) -> list[str]:
     return [f"prove: {s['clusters']} clusters worked: {s['valid']} proven, {s['invalid']} attempts "
-            f"not accepted, {s['refused']} refused, {s['errors']} call errors",
+            f"not accepted, {s['refused']} refused, {s['errors']} call errors"
+            + (f", {s['left_to_others']} left to the provers that hold them" if s.get("left_to_others") else ""),
             f"proof queue left for this prover: {s['queue_left']}"]

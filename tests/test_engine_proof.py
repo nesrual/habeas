@@ -9,6 +9,7 @@ from pathlib import Path
 import engine_support as es
 from engine import verify
 from engine_support import CONTROLLER, GOOD_TEST, schema_name
+from fake_openai import conversation, text_of
 
 ALLOW = {"HABEAS_ALLOW_HOST_PROOFS": "1"}
 
@@ -390,8 +391,11 @@ class TestProofCheckAndProvers(ProofCase):
               "new": "invoice = authorize(Invoice.find(params[:id]), :show?)\n      { id: invoice.id, amount"}]
 
     def prover_requests(self):
-        return [r["body"]["messages"][1]["content"] for r in self.s.server.requests
+        return [conversation(r["body"]) for r in self.s.server.requests
                 if schema_name(r["body"]) == "prover_output"]
+
+    def prover_bodies(self):
+        return [r["body"] for r in self.s.server.requests if schema_name(r["body"]) == "prover_output"]
 
     def run_prover(self):
         code, out, err = self.s.cli("prove", "run", "--prover", "prover-c", env=ALLOW)
@@ -422,6 +426,84 @@ class TestProofCheckAndProvers(ProofCase):
         patch = Path(self.proofs()[0]["fix_patch_path"]).read_text()
         self.assertIn(f"--- a/{CONTROLLER}", patch)
         self.assertIn("+      invoice = authorize(Invoice.find(params[:id]), :show?)", patch)
+
+    def test_prover_steps_are_one_conversation_with_a_cache_breakpoint(self):
+        spec = "engines/billing/spec/controllers/billing/invoices_controller_spec.rb"
+        first = self.step("read", paths=[spec])
+        answers = [first, self.step("list", paths=["engines/billing/app/policies"]),
+                   self.step("submit", test_file=GOOD_TEST, edits=self.EDITS)]
+        self.setup(self.prover_script(answers))
+        self.run_prover()
+        one, two, three = (b["messages"] for b in self.prover_bodies())
+        self.assertEqual([m["role"] for m in one], ["system", "user"])
+        self.assertEqual([m["role"] for m in three], ["system", "user", "assistant", "user", "assistant", "user"])
+        # each call repeats the one before it word for word, so that part can be served from cache
+        self.assertEqual(three[0], one[0])
+        self.assertEqual(three[1]["content"], text_of(one[1]["content"][:1]))
+        self.assertEqual(three[:4], two[:3] + [{"role": "user", "content": text_of(two[3]["content"][:1])}])
+        self.assertEqual(json.loads(two[2]["content"]), first)
+        # the newest result carries the breakpoint; the step note comes after it, outside the cached part
+        result, note = three[-1]["content"]
+        self.assertEqual(result["cache_control"], {"type": "ephemeral"})
+        self.assertIn("engines/billing/app/policies/billing/invoice_policy.rb", result["text"])
+        self.assertNotIn("cache_control", note)
+        self.assertIn("Step 3 of 8", note["text"])
+        self.assertNotIn("Step 2 of 8", conversation({"messages": three}))
+
+    def test_seat_can_switch_cache_breakpoints_off(self):
+        def plain(m, r):
+            m["seats"]["prover"][1]["prompt_cache"] = False
+        answers = [self.step("list", paths=["engines"]), self.step("decline", reason="no")]
+        self.setup(self.prover_script(answers), mutate=plain)
+        self.run_prover()
+        for body in self.prover_bodies():
+            for m in body["messages"]:
+                self.assertIsInstance(m["content"], str)
+        self.assertIn("Step 2 of 8", self.prover_bodies()[1]["messages"][-1]["content"])
+
+    def third_prover(self, limit=None):
+        def mutate(m, r):
+            m["seats"]["prover"].append({"id": "prover-d", "lab": "d", "endpoint": "fake", "model": "d/model-1",
+                                         "mode": "scripted"})
+            if limit is not None:
+                r["provers"]["max_provers_per_cluster"] = limit
+        return mutate
+
+    def test_a_cluster_goes_to_two_provers_and_no_further(self):
+        from engine import prove
+        self.setup(self.checker({"b/check-model": "reject"}), mutate=self.third_prover())
+        cfg = self.s.cfg()
+        self.verify()                                              # prover-native: rejected by the checker
+        self.assertEqual(prove.queue(self.s.conn, cfg, "prover-c"), [self.cid])
+        self.assertEqual(prove.queue(self.s.conn, cfg, "prover-d"), [self.cid])
+        self.assertTrue(verify.take_place(self.s.conn, cfg, self.cid, "prover-c"))      # the second opinion
+        self.assertFalse(verify.take_place(self.s.conn, cfg, self.cid, "prover-d"))
+        self.assertEqual(prove.queue(self.s.conn, cfg, "prover-d"), [])
+        self.assertEqual(prove.queue(self.s.conn, cfg, "prover-c"), [self.cid])
+        code, _, err = self.verify(prover="prover-d")
+        self.assertEqual(code, 1)
+        self.assertIn("other provers already fill the cluster's places", err)
+        # when the two that hold it are done, the cluster is settled without the third
+        self.verify()
+        for _ in (1, 2):
+            self.verify(prover="prover-c")
+        self.assertEqual(self.state(), "unproven")
+        self.assertEqual({p["prover_seat"] for p in self.proofs()}, {"prover-native", "prover-c"})
+
+    def test_a_prover_that_declines_leaves_its_place_free(self):
+        from engine import prove
+        self.setup(mutate=self.third_prover())
+        cfg = self.s.cfg()
+        self.assertTrue(verify.take_place(self.s.conn, cfg, self.cid, "prover-native"))
+        self.assertEqual(self.s.cli("prove", "refuse", self.cid, "--prover", "prover-c", "--reason", "no")[0], 0)
+        self.assertEqual(prove.queue(self.s.conn, cfg, "prover-d"), [self.cid])
+        self.assertTrue(verify.take_place(self.s.conn, cfg, self.cid, "prover-d"))
+
+    def test_every_prover_may_try_when_the_limit_is_all(self):
+        self.setup(mutate=self.third_prover("all"))
+        cfg = self.s.cfg()
+        for seat in ("prover-native", "prover-c", "prover-d"):
+            self.assertTrue(verify.take_place(self.s.conn, cfg, self.cid, seat))
 
     def test_browsing_is_limited_to_safe_tracked_files(self):
         def plant(repo):

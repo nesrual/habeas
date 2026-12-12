@@ -68,6 +68,33 @@ def build_body(seat: dict, provider: dict | None, messages: list, effort: str | 
     return body
 
 
+def chat_messages(system: str, user, cache: bool = True) -> list:
+    """The `messages` array for one call.
+
+    `user` is the user text, or a conversation: a list of `{"role", "content"}` turns that
+    ends with a user turn, which may carry a `tail` (text that differs on every call, such
+    as a step counter). With `cache`, the last turn is sent in two parts and the part before
+    the tail is marked as a cache breakpoint, so a later call that repeats the conversation
+    up to there is billed at the cached rate. Checked on OpenRouter on 2026-12-12: GPT-6.2 Sol,
+    Claude Opus 5.5 and Mistral Large 4 serve about 80% of such a call from cache, and none
+    of them does for one long user message that grows."""
+    out = [{"role": "system", "content": system}]
+    if isinstance(user, str):
+        return out + [{"role": "user", "content": user}]
+    for i, turn in enumerate(user):
+        content, tail = turn["content"], turn.get("tail") or ""
+        if i < len(user) - 1:
+            out.append({"role": turn["role"], "content": content})
+        elif cache:
+            parts = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+            if tail:
+                parts.append({"type": "text", "text": tail})
+            out.append({"role": turn["role"], "content": parts})
+        else:
+            out.append({"role": turn["role"], "content": content + tail})
+    return out
+
+
 def _post(url: str, headers: dict, body: dict, timeout: float):
     """Returns (http_status, response_headers, text). Status 0 is a transport failure."""
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
@@ -195,11 +222,13 @@ def same_model(seat: dict, served: str | None) -> bool:
     return bool(served) and re.fullmatch(re.escape(requested) + r"-\d{8}", served) is not None
 
 
-def complete(seat: dict, endpoint: dict, provider: dict | None, system: str, user: str,
+def complete(seat: dict, endpoint: dict, provider: dict | None, system: str, user,
              effort: str | None = None, schema: dict | None = None,
              schema_name: str = "result") -> dict:
     """One logical call. Returns the fields of a `calls` row plus `parsed`,
-    `reason` and `raw` (request and every response, with no credentials)."""
+    `reason` and `raw` (request and every response, with no credentials).
+    `user` is a string or a conversation (see `chat_messages`); seat `prompt_cache: false`
+    sends a conversation without cache breakpoints."""
     url = endpoint["base_url"].rstrip("/") + "/chat/completions"
     headers = {"Content-Type": "application/json"}
     key = api_key(endpoint)
@@ -208,11 +237,11 @@ def complete(seat: dict, endpoint: dict, provider: dict | None, system: str, use
     if provider is not None:
         headers["X-OpenRouter-Metadata"] = "enabled"
     timeout = float(seat.get("timeout_s") or endpoint.get("timeout_s") or 600)
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    messages = chat_messages(system, user, seat.get("prompt_cache", True) is not False)
 
     out = {"status": "error", "reason": None, "finish_reason": None, "served_model": None,
-           "served_provider": None, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-           "parsed": None}
+           "served_provider": None, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0,
+           "cost_usd": 0.0, "parsed": None}
     attempts: list = []
     request_body = None
     started = time.monotonic()
@@ -235,6 +264,8 @@ def complete(seat: dict, endpoint: dict, provider: dict | None, system: str, use
                 out.update(status="error", reason=f"http_{code}: {str(err.get('message', ''))[:200]}")
             break
         usage = data.get("usage") or {}
+        details = usage.get("prompt_tokens_details") or {}
+        out["cached_tokens"] += int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
         out["input_tokens"] += int(usage.get("prompt_tokens") or 0)
         out["output_tokens"] += int(usage.get("completion_tokens") or 0)
         out["cost_usd"] += float(usage.get("cost") or 0)

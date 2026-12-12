@@ -27,6 +27,18 @@ def candidate(path="lib/a.rb", line=1, title="unscoped lookup"):
             "confidence": 0.7}
 
 
+def text_of(content) -> str:
+    """A message's text, whether it was sent as a string or as content parts."""
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content)
+    return content
+
+
+def conversation(body) -> str:
+    """Everything after the system message, as one text."""
+    return "\n".join(text_of(m["content"]) for m in body["messages"][1:])
+
+
 class FakeOpenAI:
     def __init__(self, script=None, models=None):
         self.script = script or (lambda body, n: {"kind": "valid"})
@@ -73,7 +85,7 @@ class FakeOpenAI:
                     self._send(spec["status"], {"error": {"code": spec["status"], "message": "fake",
                                                           "metadata": spec.get("metadata", {})}})
                     return
-                user = body["messages"][1]["content"]
+                user = text_of(body["messages"][1]["content"])
                 m = re.search(r"^=== (\S+) \(lines (\d+)-", user, re.M)
                 default = [candidate(m.group(1), int(m.group(2)))] if m else []
                 name = ((body.get("response_format") or {}).get("json_schema") or {}).get("name")

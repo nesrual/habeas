@@ -223,7 +223,9 @@ Rules for you as the orchestrator:
    spec, never standalone exploit code, and nothing may contact a deployed or
    shared system.
 5. If you decline a proof task, say so and record it with `habeas prove refuse
-   <cluster>`. The other prover takes it.
+   <cluster>`. The other prover takes it. A cluster goes to at most two prover
+   seats (`provers.max_provers_per_cluster` in `run.yaml`), so `prove next`
+   skips clusters two other provers already hold.
 6. `verify-proof` and `prove run` execute model-written tests with the user's
    permissions and need `HABEAS_ALLOW_HOST_PROOFS=1`. Set it only when the user
    has agreed to host proofs for this run.
