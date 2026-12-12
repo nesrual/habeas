@@ -26,7 +26,7 @@ class CallSpec:
     seat: dict
     subject_hash: str                  # content hash of what the call is about
     prompt_version: str
-    messages: Callable[[], tuple[str, str]] | None = None   # -> (system, user)
+    messages: Callable[[], tuple] | None = None   # -> (system, user); user is text or a conversation
     unit_id: str | None = None
     lens: str | None = None
     run_index: int | None = None
@@ -142,13 +142,15 @@ def _record(conn, run_dir: Path, spec: CallSpec, result: dict, on_result) -> Non
             "INSERT INTO calls (call_id, run_id, unit_id, seat_id, role, lens, run_index,"
             " prompt_variant, prompt_version, requested_model, served_model, served_provider,"
             " status, finish_reason, input_tokens, output_tokens, cost_usd, latency_ms, raw_path,"
-            " created_at, idempotency_key, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " created_at, idempotency_key, reason, cached_tokens)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (call_id, ledger.run(conn)["run_id"], spec.unit_id, spec.seat["id"], spec.role,
              spec.lens, spec.run_index, spec.prompt_variant, spec.prompt_version,
              spec.seat.get("model") or "native", result.get("served_model"),
              result.get("served_provider"), result["status"], result.get("finish_reason"),
              result.get("input_tokens"), result.get("output_tokens"), result.get("cost_usd"),
-             result.get("latency_ms"), raw_path, ledger.now(), spec.key, result.get("reason")))
+             result.get("latency_ms"), raw_path, ledger.now(), spec.key, result.get("reason"),
+             result.get("cached_tokens")))
         if result.get("parsed") is not None and spec.role != "finder":
             conn.execute("INSERT OR REPLACE INTO call_results VALUES (?,?,?)",
                          (spec.key, call_id, json.dumps(result["parsed"])))

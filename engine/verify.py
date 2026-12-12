@@ -349,7 +349,8 @@ def proof_check(conn, cfg, run_dir, cluster, claim: str, proof: dict, prover_lab
     patch = Path(proof["fix_patch_path"]).read_text(encoding="utf-8", errors="replace")
     subject = hashlib.sha256(f"{cluster['cluster_id']}|{test}|{patch}".encode()).hexdigest()
     for seat in cfg.seats("proof_checker"):
-        if seat.get("lab") in (prover_lab if isinstance(prover_lab, (set, frozenset)) else {prover_lab}):
+        same_lab = seat.get("lab") in (prover_lab if isinstance(prover_lab, (set, frozenset)) else {prover_lab})
+        if same_lab and not cfg.single_lab:
             continue
 
         def messages():
@@ -382,10 +383,51 @@ def cluster_row(conn, cluster_id: str):
 
 
 def exhausted(conn, cfg, cluster_id: str, seat_id: str) -> bool:
+    """This prover has nothing left to do on the cluster: it declined, it used its attempts,
+    or other provers already fill the cluster's places (`provers.max_provers_per_cluster`)."""
     rows = conn.execute("SELECT status FROM proofs WHERE cluster_id = ? AND prover_seat = ?",
                         (cluster_id, seat_id)).fetchall()
     limit = int(cfg.get("provers.max_attempts_per_prover") or 2)
-    return any(r["status"] == "refused" for r in rows) or len(rows) >= limit
+    return any(r["status"] == "refused" for r in rows) or len(rows) >= limit \
+        or not _has_place(conn, cfg, cluster_id, seat_id)
+
+
+def max_provers(cfg) -> int | None:
+    """How many prover seats may work one cluster. Default 2: the first prover and one second
+    opinion. `all` (or 0) lets every enabled prover try, as before the limit existed."""
+    v = cfg.get("provers.max_provers_per_cluster", 2)
+    return None if v in (None, 0, "all") else int(v)
+
+
+def _has_place(conn, cfg, cluster_id: str, seat_id: str) -> bool:
+    """A seat that declined the cluster (and whose fallback declined too) made no attempt,
+    so it does not take a place."""
+    limit = max_provers(cfg)
+    if limit is None:
+        return True
+    holders = {r[0] for r in conn.execute(
+        "SELECT prover_seat FROM prover_claims WHERE cluster_id = ? AND prover_seat NOT IN"
+        " (SELECT prover_seat FROM proofs WHERE cluster_id = ? AND status = 'refused')",
+        (cluster_id, cluster_id))}
+    return seat_id in holders or len(holders) < limit
+
+
+def take_place(conn, cfg, cluster_id: str, seat_id: str) -> bool:
+    """Take a place on the cluster before working it. One transaction, so provers running
+    side by side cannot both take the last place. False when the places are filled."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ok = _has_place(conn, cfg, cluster_id, seat_id)
+        if ok:
+            conn.execute("INSERT OR IGNORE INTO prover_claims VALUES (?,?,?)",
+                         (cluster_id, seat_id, ledger.now()))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return ok
 
 
 def settle(conn, cfg, cluster_id: str) -> None:
@@ -476,8 +518,9 @@ def verify(conn, cfg, run_dir, cluster_id: str, test_src, fix_src, seat_id: str,
     k = cluster_row(conn, cluster_id)
     if k["state"] != "upheld":
         raise VerifyRefused(f"cluster {cluster_id} is {k['state']}; only upheld clusters take proofs")
-    if exhausted(conn, cfg, cluster_id, seat_id):
-        raise VerifyRefused(f"{seat_id} has used its attempts on cluster {cluster_id}")
+    if exhausted(conn, cfg, cluster_id, seat_id) or not take_place(conn, cfg, cluster_id, seat_id):
+        raise VerifyRefused(f"{seat_id} has used its attempts on cluster {cluster_id},"
+                            " or other provers already fill the cluster's places")
     for p in (test_src, fix_src):
         if not Path(p).is_file():
             raise VerifyRefused(f"no such file: {p}")

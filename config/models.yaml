@@ -1,7 +1,9 @@
 # Endpoints and seats (plan 6.1). Model IDs were listed on OpenRouter on 2026-11-22.
 # Seat `stop_on_whitespace_run: true` sends stop sequences that end Mistral's whitespace runaway.
 # Engine additions: seat `canonical_model` (the dated slug the endpoint reports),
-# seat `json_schema: false`, seat `extra_body`, endpoint `openrouter: true|false`.
+# seat `json_schema: false`, seat `extra_body`, endpoint `openrouter: true|false`,
+# seat `prompt_cache: false` (a prover's conversation is sent without cache breakpoints),
+# top-level `single_lab: true` (one lab may hold every seat; the two-lab rules are off).
 version: 1
 
 endpoints:
@@ -104,6 +106,8 @@ seats:
   merge_auditor:
     - { id: merge-auditor, lab: openai,    endpoint: openrouter, model: openai/gpt-6.2-sol }
 
+  # Asked in this order (run.yaml critics.mode: sequential): each critic only sees the clusters
+  # every critic before it refuted, so the one that refutes least goes first.
   critic:
     - { id: critic-openai,    lab: openai,    endpoint: openrouter, model: openai/gpt-6.2-astra,       alternate_model: openai/gpt-6.2-sol,         effort: high }
     - { id: critic-anthropic, lab: anthropic, endpoint: openrouter, model: anthropic/claude-opus-5.5,  alternate_model: anthropic/claude-fable-5.2, effort: high }
@@ -119,11 +123,13 @@ seats:
     - { id: prover-openai,  lab: openai,   endpoint: openrouter, mode: scripted, model: openai/gpt-6.2-sol, effort: high }
     # Added 2026-11-23: GPT-6.2 Sol declines to write failing tests for authorisation gaps
     # ("a runnable reproduction of a cross-account bypass"). This seat takes those clusters.
-    - { id: prover-anthropic, lab: anthropic, endpoint: openrouter, mode: scripted, model: anthropic/claude-opus-5.5, alternate_model: anthropic/claude-fable-5.2, effort: high }
+    # No alternate model (2026-12-12): as the alternate, Fable 5.2 cost $650 for 26 proofs on one full run.
+    - { id: prover-anthropic, lab: anthropic, endpoint: openrouter, mode: scripted, model: anthropic/claude-opus-5.5, effort: high }
 
   proof_checker:
     # a refused proof check goes to the other checker seat instead (it must stay outside the prover's lab)
-    - { id: proof-checker,     lab: google, endpoint: openrouter, model: google/gemini-4-carbon, effort: high, refusal_fallback: false }
+    # effort medium (2026-12-12): at high, Carbon wrote about 16,000 reasoning tokens per check
+    - { id: proof-checker,     lab: google, endpoint: openrouter, model: google/gemini-4-carbon, effort: medium, refusal_fallback: false }
     - { id: proof-checker-alt, lab: openai, endpoint: openrouter, model: openai/gpt-6.2-sol,     effort: high, refusal_fallback: false }
 
   writer:

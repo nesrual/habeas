@@ -561,6 +561,9 @@ How it differs from the pipeline above:
 
 - Extra models combine as a union or as any-of. A cluster is refuted only when
   every critic refutes it, and candidates merge only when two models agree.
+  Calls that cannot change an outcome are not made: a critic is not asked about
+  a cluster an earlier critic upheld, and a third prover is not sent a cluster
+  two have worked.
 - All state is in `runs/<run_id>/ledger.sqlite`. Every candidate ends in one
   named outcome (`proven`, `quarantined`, `refuted`, `unproven_dropped`,
   `known`), and `habeas reconcile` checks that the counts add up.
@@ -606,6 +609,45 @@ model gets the same attempt, and the cluster is recorded as refused only when
 both decline (the row keeps both reasons). `prove run --retry-declines` gives
 earlier declines to the fallback model.
 
+**Critics one after another.** A cluster is dropped only when every critic
+refutes it, so the first verdict that is not `refute` settles it as upheld. With
+`critics.mode: sequential` (the default) the critics are asked in the order of
+`models.yaml`, and each sees only the clusters every critic before it refuted.
+Put the critic that refutes least first. The outcome is the same as asking all
+of them; the ledger then holds one verdict for most clusters, not one per
+critic. `critics.mode: panel` asks every critic about every cluster. On one
+full run the panel cost $594 and dropped 13 of 1,942 clusters.
+
+**Two provers per cluster.** `provers.max_provers_per_cluster` (default 2) is
+the number of prover seats that may work one cluster: the first prover and one
+second opinion. A prover takes a place on a cluster before it starts, in one
+ledger transaction, so provers running side by side cannot both take the last
+one. A prover that declines the cluster (and whose fallback declines too) made
+no attempt and gives its place back. The cluster is settled as unproven when
+the provers that hold it are done. `all` lets every enabled prover try, as the
+first version did: on one full run 589 clusters were never proven, all three
+provers tried them, and that was 57% of all proof attempts.
+
+**The prover's steps are one cached conversation.** A scripted prover works in
+steps (read, list, search, then submit). Each step is sent as a conversation:
+the brief, then each earlier action and its result as separate turns, then the
+newest result. The newest result carries a cache breakpoint and the step note
+follows it, so a call repeats the one before it word for word and only the new
+part is billed at the full rate. The first version sent one user message that
+grew with every step; of the 998 million input tokens the provers read on
+one full run, Claude served none from cache and GPT-6.2 Sol 8%. Checked on
+OpenRouter on 2026-12-12: with the conversation, Sol, Opus 5.5 and Mistral
+Large 4 serve about 80% of a step from cache. `prompt_cache: false` on a seat
+sends the conversation without breakpoints, for an endpoint that rejects them.
+The ledger records the cached part of each call's input in
+`calls.cached_tokens`.
+
+**One lab for every seat.** The engine asks for critics from two labs, provers
+from two labs, and a proof checker from a lab other than the prover's.
+`single_lab: true` at the top of `models.yaml` switches those three rules off,
+so one lab can hold every seat; a proof may then be checked by the lab that
+wrote it. The mechanical red-green gate is unchanged. Off unless set.
+
 **Attempts lost to the platform.** A proof attempt that ends because the call
 failed (rate limit, credits, gateway error), on the seat's model or on its
 fallback, is not a result. Every `prove run` gives such attempts back and sends
@@ -629,7 +671,8 @@ again once the lock is held, so two provers cannot both prove it. Because every
 proof test waits for that lock, keep `provers.timeout_minutes` low (10 in the
 example); a red or green run that errors or times out ends the attempt without
 further repeats. `--after <seat>` takes only clusters another prover has
-finished with, and `--lens` one lens. `habeas stop` does not end a running
+finished with, and `--lens` one lens. Of the provers that wait for the same
+seat, the first to reach a cluster takes its second place. `habeas stop` does not end a running
 `prove run`; end those processes yourself when no proof test is running.
 
 **Manual review.** `habeas review <cluster> --severity <level> --note <text>`

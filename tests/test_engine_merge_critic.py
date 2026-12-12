@@ -144,7 +144,7 @@ class Pipeline(unittest.TestCase):
                          [{"merger_verdict": "unavailable", "merged": 0}])
         self.assertEqual(len(s.rows("SELECT * FROM clusters")), 2)
 
-    def critic_run(self, verdict_a, verdict_b):
+    def critic_run(self, verdict_a, verdict_b, mutate=None):
         find = self.finder(candidate(CONTROLLER, 3))
 
         def script(body, n):
@@ -156,7 +156,7 @@ class Pipeline(unittest.TestCase):
             if v == "http500":
                 return {"kind": "http", "status": 500}
             return {"kind": "valid", "json": {"verdict": v, "reason": "lines 3-4"}}
-        s = self.run_to(script)
+        s = self.run_to(script, mutate=mutate)
         self.assertEqual(self.codes["critique"][0], 0, self.codes["critique"][1])
         (cluster,) = s.rows("SELECT * FROM clusters")
         verdicts = {v["critic_seat"]: v["verdict"] for v in s.rows("SELECT * FROM verdicts")}
@@ -166,11 +166,34 @@ class Pipeline(unittest.TestCase):
         s, cluster, verdicts = self.critic_run("refute", "refute")
         self.assertEqual(cluster["state"], "refuted")
         self.assertEqual(s.rows("SELECT outcome FROM outcomes"), [{"outcome": "refuted"}])
-        for a, b in (("refute", "uphold"), ("refute", "unsure"), ("uphold", "uphold")):
+        for a, b in (("refute", "uphold"), ("refute", "unsure")):
             s, cluster, verdicts = self.critic_run(a, b)
             self.assertEqual(cluster["state"], "upheld", (a, b))
             self.assertEqual(verdicts, {"critic-a": a, "critic-b": b})
             self.assertEqual(s.rows("SELECT * FROM outcomes"), [])
+
+    def critic_calls(self):
+        return [r["body"]["model"] for r in self.server.requests if role_of(r["body"]) == "critic_verdict"]
+
+    def test_a_verdict_that_is_not_refute_ends_the_panel_for_the_cluster(self):
+        # the cluster can no longer be dropped, so the next critic is not asked
+        for a in ("uphold", "unsure", "refusal", "http500"):
+            s, cluster, verdicts = self.critic_run(a, "refute")
+            self.assertEqual(cluster["state"], "upheld", a)
+            self.assertEqual(list(verdicts), ["critic-a"], a)
+            self.assertEqual(set(self.critic_calls()), {"a/model-2"}, a)
+        s, cluster, verdicts = self.critic_run("refute", "refute")
+        self.assertEqual(self.critic_calls(), ["a/model-2", "b/model-2"])
+
+    def test_panel_mode_asks_every_critic(self):
+        def panel(m, r):
+            r["critics"]["mode"] = "panel"
+        for a, b in (("uphold", "uphold"), ("uphold", "refute")):
+            s, cluster, verdicts = self.critic_run(a, b, mutate=panel)
+            self.assertEqual(cluster["state"], "upheld", (a, b))
+            self.assertEqual(verdicts, {"critic-a": a, "critic-b": b})
+        s, cluster, verdicts = self.critic_run("refute", "refute", mutate=panel)
+        self.assertEqual(cluster["state"], "refuted")
 
     def test_unavailable_critic_blocks_refutation(self):
         for failure in ("refusal", "invalid_json", "http500"):
@@ -215,7 +238,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(s.rows("SELECT state FROM clusters"), [{"state": "upheld"}])
         sent = [role_of(r["body"]) for r in self.server.requests]
-        self.assertEqual(sent.count("critic_verdict"), 2)
+        self.assertEqual(sent.count("critic_verdict"), 1)     # the first critic upheld: the second is not asked
 
 
 if __name__ == "__main__":

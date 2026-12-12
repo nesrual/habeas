@@ -103,6 +103,38 @@ class TestValidation(unittest.TestCase):
             m["seats"]["prover"][1]["enabled"] = False
         self.assertRejected(disabled, "prover: needs enabled seats from at least two labs")
 
+    def test_single_lab_switch_turns_the_lab_rules_off(self):
+        def one_lab(m, r):
+            m["single_lab"] = True
+            for role in ("critic", "prover", "proof_checker"):
+                for seat in m["seats"][role]:
+                    seat["lab"] = "a"
+        self.assertEqual(self.errors(one_lab), [])
+
+        def labs_only(m, r):
+            one_lab(m, r)
+            del m["single_lab"]
+        self.assertRejected(labs_only, "critic: needs seats from at least two labs")
+
+    def test_critic_mode_and_prover_limit_values(self):
+        def mode(m, r):
+            r["critics"]["mode"] = "majority"
+        self.assertRejected(mode, "run.critics.mode: must be sequential or panel")
+
+        def limit(m, r):
+            r["provers"] = {"max_provers_per_cluster": "two"}
+        self.assertRejected(limit, "run.provers.max_provers_per_cluster")
+        for ok in (1, 2, "all", None):
+            def good(m, r, ok=ok):
+                r["critics"]["mode"] = "panel"
+                r["provers"] = {"max_provers_per_cluster": ok}
+            self.assertEqual(self.errors(good), [])
+
+    def test_single_lab_must_be_a_boolean(self):
+        def text(m, r):
+            m["single_lab"] = "yes"
+        self.assertRejected(text, "models.single_lab: must be true or false")
+
     def test_proof_checker_needs_a_lab_outside_the_provers(self):
         def same_lab(m, r):
             m["seats"]["proof_checker"][0]["lab"] = "c"

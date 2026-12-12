@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS calls (
   finish_reason TEXT, input_tokens INTEGER, output_tokens INTEGER,
   cost_usd REAL, latency_ms INTEGER, raw_path TEXT, created_at TEXT NOT NULL,
   idempotency_key TEXT NOT NULL UNIQUE,
-  reason TEXT, rejected_candidates INTEGER NOT NULL DEFAULT 0
+  reason TEXT, rejected_candidates INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER          -- the part of input_tokens billed at the cached rate
 );
 CREATE TABLE IF NOT EXISTS candidates (
   candidate_id TEXT PRIMARY KEY, call_id TEXT NOT NULL, unit_id TEXT NOT NULL,
@@ -73,6 +74,11 @@ CREATE TABLE IF NOT EXISTS verdicts (
   cluster_id TEXT NOT NULL, critic_seat TEXT NOT NULL, call_id TEXT NOT NULL,
   verdict TEXT NOT NULL,         -- refute | uphold | unsure | unavailable
   reason TEXT, PRIMARY KEY (cluster_id, critic_seat)
+);
+-- The prover seats that have taken up a cluster (run.yaml provers.max_provers_per_cluster).
+CREATE TABLE IF NOT EXISTS prover_claims (
+  cluster_id TEXT NOT NULL, prover_seat TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (cluster_id, prover_seat)
 );
 CREATE TABLE IF NOT EXISTS proofs (
   proof_id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL, prover_seat TEXT NOT NULL,
@@ -132,7 +138,8 @@ def _open(path: Path) -> sqlite3.Connection:
     return conn
 
 
-ADDED_COLUMNS = {"proofs": {"prover_model": "TEXT", "test_destination": "TEXT"}}
+ADDED_COLUMNS = {"proofs": {"prover_model": "TEXT", "test_destination": "TEXT"},
+                 "calls": {"cached_tokens": "INTEGER"}}
 
 
 def _upgrade(conn) -> None:
@@ -140,6 +147,14 @@ def _upgrade(conn) -> None:
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'clusters'").fetchone():
         conn.execute("CREATE TABLE IF NOT EXISTS reviews (cluster_id TEXT PRIMARY KEY, severity TEXT NOT NULL,"
                      " note TEXT NOT NULL, reviewer TEXT NOT NULL, created_at TEXT NOT NULL)")
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'prover_claims'").fetchone():
+            # a ledger from before the limit: every seat that already worked a cluster holds it
+            conn.execute("CREATE TABLE IF NOT EXISTS prover_claims (cluster_id TEXT NOT NULL,"
+                         " prover_seat TEXT NOT NULL, created_at TEXT NOT NULL,"
+                         " PRIMARY KEY (cluster_id, prover_seat))")
+            conn.execute("INSERT OR IGNORE INTO prover_claims SELECT cluster_id, prover_seat, MIN(created_at)"
+                         " FROM proofs GROUP BY cluster_id, prover_seat")
+            conn.commit()
     for table, columns in ADDED_COLUMNS.items():
         have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if not have:
