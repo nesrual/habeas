@@ -105,17 +105,27 @@ class Browser:
         if len(query.strip()) < 3:
             return "(the search string must have at least 3 characters)"
         prefixes = [p.strip().strip("/") for p in paths if p.strip()]
+        # Ask git where the literal occurs instead of reading every .rb/.rake file in Python.
+        # Reading the whole repository on every search step is the slow part of a browse-heavy
+        # prover attempt (the clone is read-locked during an attempt, so it cannot change under
+        # us). The tracked/allow/deny/secret checks stay, applied to git's results below.
+        proc = subprocess.run(["git", "-C", str(self.repo), "grep", "-l", "-I", "-F", "-z",
+                               "-e", query, "--", "*.rb", "*.rake"], capture_output=True)
+        if proc.returncode not in (0, 1):
+            return "(search failed)"
+        names = []
+        for raw in (proc.stdout or b"").split(b"\0"):
+            path = raw.decode("utf-8", "replace")
+            if path and self.allowed(path) is None and (
+                    not prefixes or any(path.startswith(p + "/") or path == p for p in prefixes)):
+                names.append(path)
         hits = []
-        for path in self.tracked:
-            if prefixes and not any(path.startswith(p + "/") or path == p for p in prefixes):
-                continue
-            if not path.endswith((".rb", ".rake")) or self.allowed(path):
-                continue
+        for path in sorted(names):          # sorted matches `git ls-files` order, so results are stable
             try:
                 text = (self.repo / path).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if query not in text or preflight.scan_secrets(text):
+            if preflight.scan_secrets(text):
                 continue
             for n, line in enumerate(text.splitlines(), 1):
                 if query in line:

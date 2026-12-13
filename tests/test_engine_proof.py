@@ -681,5 +681,36 @@ Finished in 1.36 seconds (files took 3.06 seconds to load)
         self.assertEqual(verify.classify(1, raised), "error")
 
 
+class TestBrowseSearch(unittest.TestCase):
+    def browser(self):
+        import tempfile
+        from engine import browse
+        d = Path(tempfile.mkdtemp())
+        repo = d / "repo"
+        (repo / "lib" / "nested").mkdir(parents=True)
+        (repo / "lib" / "a.rb").write_text("class A\n  def pay\n    # needle here\n  end\nend\n")
+        (repo / "lib" / "nested" / "b.rb").write_text("class B\n  def x\n    # needle here too\n  end\nend\n")
+        (repo / "lib" / "secret.rb").write_text(
+            "class S\n  KEY = 'sk-" + "a" * 24 + "'\n  # needle here but withheld\nend\n")
+        es.git(repo, "init", "-q")
+        es.git(repo, "add", "-A")
+        es.git(repo, "commit", "-q", "-m", "x")
+        return browse.Browser(repo, es.make_config())
+
+    def test_search_finds_matches_and_withholds_secrets(self):
+        out = self.browser().search("needle", [])
+        self.assertIn("lib/a.rb", out)
+        self.assertIn("lib/nested/b.rb", out)
+        self.assertNotIn("secret.rb", out)
+
+    def test_search_respects_prefixes(self):
+        out = self.browser().search("needle", ["lib/nested"])
+        self.assertIn("lib/nested/b.rb", out)
+        self.assertNotIn("lib/a.rb", out)
+
+    def test_search_no_match(self):
+        self.assertEqual(self.browser().search("ghost", []), "(no matches)")
+
+
 if __name__ == "__main__":
     unittest.main()

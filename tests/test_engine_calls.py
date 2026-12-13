@@ -494,3 +494,19 @@ class FlaggedContentIsARefusal(unittest.TestCase):
             finally:
                 adapter._send = server_error
         self.assertEqual((out["status"], out["reason"]), ("refused", "http_403_flagged"))
+
+
+class TestLedgerUpgrade(unittest.TestCase):
+    def test_a_legacy_ledger_regains_cached_tokens_on_open(self):
+        # ledgers written before the cache-breakpoint change have no calls.cached_tokens;
+        # every `ledger.connect` runs the upgrade, so report/reconcile on old runs still open
+        import tempfile
+        from pathlib import Path
+        d = Path(tempfile.mkdtemp())
+        conn = ledger.create_run(d, es.make_config())
+        conn.execute("ALTER TABLE calls DROP COLUMN cached_tokens")
+        conn.commit()
+        conn.close()
+        conn = ledger.connect(d)
+        self.assertIn("cached_tokens", {r[1] for r in conn.execute("PRAGMA table_info(calls)")})
+        conn.close()

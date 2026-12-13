@@ -135,6 +135,16 @@ class TestValidation(unittest.TestCase):
             m["single_lab"] = "yes"
         self.assertRejected(text, "models.single_lab: must be true or false")
 
+    def test_max_output_tokens_must_be_a_positive_integer(self):
+        for bad in ("4000", 0, -1, True, 1.5):
+            def wrong(m, r, bad=bad):
+                m["seats"]["proof_checker"][0]["max_output_tokens"] = bad
+            self.assertRejected(wrong, "max_output_tokens must be a positive integer")
+
+        def good(m, r):
+            m["seats"]["proof_checker"][0]["max_output_tokens"] = 4000
+        self.assertEqual(self.errors(good), [])
+
     def test_proof_checker_needs_a_lab_outside_the_provers(self):
         def same_lab(m, r):
             m["seats"]["proof_checker"][0]["lab"] = "c"
