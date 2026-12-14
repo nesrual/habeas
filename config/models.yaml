@@ -50,7 +50,7 @@ seats:
       endpoint: openrouter
       model: anthropic/claude-fable-5.2
       alternate_model: anthropic/claude-opus-5.5
-      effort_schedule: [high, high, low, high, medium, high]
+      effort_schedule: [high, high, low, high, medium, high, high]
     # Disabled 2026-12-13 after measuring finder recall: the two Google seats are
     # near-pure redundancy. On one run they added 27 + 27 sole-contributor
     # clusters out of 1,455 (~1.9% each) for ~$170 combined, and on another run
@@ -63,20 +63,20 @@ seats:
       endpoint: openrouter
       model: google/gemini-4-neon
       alternate_model: google/gemini-4-carbon
-      effort_schedule: [high, high, low, high, medium, high]
+      effort_schedule: [high, high, low, high, medium, high, high]
     # Same-lab side-by-side test, now also disabled: it added nothing unique.
     - id: finder-google-carbon
       enabled: false
       lab: google
       endpoint: openrouter
       model: google/gemini-4-carbon
-      effort_schedule: [high, high, low, high, medium, high]
+      effort_schedule: [high, high, low, high, medium, high, high]
     - id: finder-openai
       lab: openai
       endpoint: openrouter
       model: openai/gpt-6.2-sol
       alternate_model: openai/gpt-6.2-astra
-      effort_schedule: [high, high, low, high, medium, high]
+      effort_schedule: [high, high, low, high, medium, high, high]
     - id: finder-moonshot
       enabled: false                 # owner, 2026-11-22: off until a host is approved (provider.only)
       lab: moonshot
@@ -86,7 +86,7 @@ seats:
       provider: { only: [TODO_APPROVED_HOST] }   # the alternate is a second approved host
       # OpenRouter lists max, high, low and none for this model (2026-11-22): no medium.
       # The fifth run uses max, the highest level it accepts.
-      effort_schedule: [high, high, low, high, max, high]
+      effort_schedule: [high, high, low, high, max, high, high]
     - id: finder-deepseek
       enabled: false                 # owner, 2026-11-22: off until a host is approved (provider.only)
       lab: deepseek
@@ -94,7 +94,7 @@ seats:
       model: deepseek/deepseek-v4.1-flash-1017
       open_weights: true
       provider: { only: [TODO_APPROVED_HOST] }   # the alternate is a second approved host
-      effort_schedule: [high, high, high, high, high, high]   # highest level the host accepts
+      effort_schedule: [high, high, high, high, high, high, high]   # highest level the host accepts
 
   # Run only in bake-off mode until promoted by the stop rule (section 13).
   trial_finder:
