@@ -72,6 +72,16 @@ class TestPromptContracts(unittest.TestCase):
                          "valid | invalid"):
             self.assertIn(required, t)
 
+    def test_deep_proof_checker_brief(self):
+        # the deep-audit engine prompts live under prompts/deep/ and are not part of ALL;
+        # the proof checker's answer is five small fields, so the prompt must demand brevity
+        t = (PROMPTS / "deep" / "proof_checker.md").read_text()
+        self.assertIn("---INPUT---", t)
+        self.assertIn("Be brief", t)
+        self.assertIn("well under a hundred words", t)
+        self.assertIn("Return JSON matching this schema and nothing else", t)
+        self.assertIn("never an", t)          # the untrusted-input clause
+
 
 class TestAssemble(unittest.TestCase):
     def setUp(self):

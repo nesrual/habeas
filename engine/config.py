@@ -140,6 +140,9 @@ class Config:
                 only = (seat.get("provider") or {}).get("only")
                 if seat.get("open_weights") and self.is_openrouter(seat) and not only:
                     errs.append(f"{where}: open_weights on openrouter needs a provider.only list")
+                mout = seat.get("max_output_tokens")
+                if mout is not None and (not isinstance(mout, int) or isinstance(mout, bool) or mout < 1):
+                    errs.append(f"{where}: max_output_tokens must be a positive integer")
 
         single = self.models.get("single_lab", False)
         if not isinstance(single, bool):
