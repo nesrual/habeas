@@ -51,15 +51,22 @@ seats:
       model: anthropic/claude-fable-5.2
       alternate_model: anthropic/claude-opus-5.5
       effort_schedule: [high, high, low, high, medium, high]
+    # Disabled 2026-12-13 after measuring finder recall: the two Google seats are
+    # near-pure redundancy. On one run they added 27 + 27 sole-contributor
+    # clusters out of 1,455 (~1.9% each) for ~$170 combined, and on another run
+    # finder-google raised 31 candidates worth 0 unique clusters. finder-openai
+    # contributes ~50% of unique recall at the lowest cost; finder-anthropic adds
+    # the rest. Re-enable if a new codebase shows a gap (see `habeas bakeoff`).
     - id: finder-google
+      enabled: false
       lab: google
       endpoint: openrouter
       model: google/gemini-4-neon
       alternate_model: google/gemini-4-carbon
       effort_schedule: [high, high, low, high, medium, high]
-    # Added 2026-11-23 as a side-by-side test: Neon raised few candidates on the first full run.
-    # Same lab as finder-google, so the count of raising labs does not change.
+    # Same-lab side-by-side test, now also disabled: it added nothing unique.
     - id: finder-google-carbon
+      enabled: false
       lab: google
       endpoint: openrouter
       model: google/gemini-4-carbon
@@ -93,7 +100,7 @@ seats:
   trial_finder:
     - { id: trial-openai-astra,  lab: openai,    endpoint: openrouter, model: openai/gpt-6.2-astra }
     - { id: trial-anthropic-son, lab: anthropic, endpoint: openrouter, model: anthropic/claude-sonnet-5.5, effort: low }
-    - { id: trial-google-carbon, lab: google,    endpoint: openrouter, model: google/gemini-4-carbon }
+    - { id: trial-google-carbon, lab: google,    endpoint: openrouter, model: google/gemini-4-carbon, enabled: false }   # same redundancy as finder-google-carbon
     - { id: trial-xai,           lab: xai,       endpoint: openrouter, model: x-ai/grok-4.7 }
     - { id: trial-meta,          lab: meta,      endpoint: openrouter, model: meta/muse-wonder }
     - { id: trial-xiaomi,        lab: xiaomi,    endpoint: openrouter, model: xiaomi/mimo-v2.6-pro }
