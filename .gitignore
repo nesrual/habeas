@@ -13,3 +13,10 @@ config.local.yaml
 /config/run.yaml
 /config/runners/*
 !/config/runners/example-rspec.sh
+
+# never commit secrets or machine-local files
+.env
+*.env
+
+# the deep-audit build plan is the owner's private spec (names a real codebase)
+habeas-deep-audit-implementation-plan.md

@@ -51,10 +51,10 @@ seats:
       model: anthropic/claude-fable-5.2
       alternate_model: anthropic/claude-opus-5.5
       effort_schedule: [high, high, low, high, medium, high, high]
-    # Disabled 2026-12-13 after measuring finder recall: the two Google seats are
-    # near-pure redundancy. On one run they added 27 + 27 sole-contributor
-    # clusters out of 1,455 (~1.9% each) for ~$170 combined, and on another run
-    # finder-google raised 31 candidates worth 0 unique clusters. finder-openai
+    # Disabled 2026-12-13 after measuring finder recall across two full runs: the
+    # two Google seats were near-pure redundancy. In one run they added 27 + 27
+    # sole-contributor clusters (~1.9% each) for ~$170 combined; in another,
+    # finder-google raised 31 candidates worth no unique clusters. finder-openai
     # contributes ~50% of unique recall at the lowest cost; finder-anthropic adds
     # the rest. Re-enable if a new codebase shows a gap (see `habeas bakeoff`).
     - id: finder-google
