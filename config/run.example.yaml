@@ -44,8 +44,8 @@ units:
 
 scanners: [brakeman, semgrep, bundler-audit]   # brakeman is already in the bundle; import Snyk findings from CI if available
 
-lenses: [authz_tenancy, money_ledger, input_to_sink, concurrency, secrets_crypto, error_handling]
-runs_per_finder: 6                  # run i uses lens i and effort_schedule[i]
+lenses: [authz_tenancy, money_ledger, input_to_sink, concurrency, secrets_crypto, error_handling, auth_session]
+runs_per_finder: 7                  # run i uses lens i and effort_schedule[i]
 prompt_variant: invariant
 
 merge:

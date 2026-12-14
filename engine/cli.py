@@ -275,7 +275,8 @@ cmd_find = _stage_cmd("find", lambda a: {"engine": a.engine, "max_units": a.max_
                                          "retry_errors": a.retry_errors})
 cmd_bakeoff = _stage_cmd("bakeoff", lambda a: {"engine": a.engine, "max_units": a.max_units,
                                                "retry_errors": a.retry_errors})
-cmd_merge = _stage_cmd("merge", lambda a: {"retry_errors": a.retry_errors})
+cmd_merge = _stage_cmd("merge", lambda a: {"retry_errors": a.retry_errors,
+                                           **({"engine": a.engine} if a.engine else {})})
 cmd_critique = _stage_cmd("critique", lambda a: {"retry_errors": a.retry_errors})
 
 
@@ -529,6 +530,8 @@ def parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, parents=[common])
         sp.add_argument("--detach", action="store_true")
         sp.add_argument("--retry-errors", action="store_true")
+        if name == "merge":
+            sp.add_argument("--engine", help="cluster only this package's candidates")
         sp.set_defaults(fn=fn)
 
     pr = sub.add_parser("prove", parents=[common]).add_subparsers(dest="sub", required=True)

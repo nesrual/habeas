@@ -136,9 +136,12 @@ def run_partition(conn, cfg, run_dir, args, run, cands, by_id, groups, units, se
 
 def run(conn, cfg, run_dir, args: dict) -> dict:
     run = ledger.run(conn)
+    # --engine: cluster one package now and leave the others unclustered for a later merge
+    engine = args.get("engine")
     cands = conn.execute(
         "SELECT * FROM candidates WHERE candidate_id NOT IN (SELECT candidate_id FROM cluster_members)"
-        " ORDER BY candidate_id").fetchall()
+        + (" AND unit_id IN (SELECT unit_id FROM units WHERE package = ?)" if engine else "")
+        + " ORDER BY candidate_id", (engine,) if engine else ()).fetchall()
     by_id = {c["candidate_id"]: c for c in cands}
     groups = pregroup(cands, int(cfg.get("merge.adjacent_lines", 2)), bool(cfg.get("merge.across_lenses", False)))
     units = {u["unit_id"]: u for u in conn.execute("SELECT * FROM units")}

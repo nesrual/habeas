@@ -47,3 +47,22 @@ error_handling:
     - Code that reads an error or result object works for every shape that object can have (nil, string, array, hash).
     - Error handling does not change, drop or leak data that belongs to the request (values echoed back are unchanged).
   proof_shape: A test that makes the dependency return a failure of a plausible shape and asserts the response status and body.
+
+# Added 2026-11-30 after the MFA takeover incident. Threat model: the attacker already holds
+# something valid (a user's password, a pre-MFA token, a token issued before a credential
+# change, a mailbox, a low-privilege back-office login, or another account's credentials).
+# The five security and correctness lenses above never ask what such a holder can reach.
+auth_session:
+  class: security
+  invariants:
+    - A valid password alone never yields a session that can read customer data, change credentials, or enrol, replace or remove a second factor.
+    - Enrolling, replacing or removing a second factor requires proof of an already verified factor or an out-of-band secret, never only a password-level token.
+    - Every change of credentials or factor state (password set or reset, invite, re-invite, MFA reset, email or phone change, deactivation, deletion) revokes all of that user's access tokens, refresh tokens, API tokens and pending reset or invitation tokens.
+    - Identity and privilege decisions are taken from the verified token or grant itself, never from other request parameters, headers or a second set of credentials in the same request.
+    - A token of one type, scope, audience or purpose is never accepted where another is required, including tokens signed with the same key for a different purpose.
+    - Refresh tokens, reset tokens, invitation tokens, grant codes and API tokens are single use where they should be, expire, are stored hashed, and stop working once revoked or once the user is deactivated, deleted or reset.
+    - Every endpoint where a secret can be guessed (password, TOTP code, SMS code, reset token, invitation token, API key, signature) limits attempts per account and not only per network address.
+    - Anything that weakens authentication (a skip-MFA flag, an environment switch, impersonation, a back-office change of phone, email or factor state) needs an elevated permission, records the actor, and cannot be set through mass assignment.
+    - A deactivated, deleted, never-invited or locked account cannot obtain or keep a working session, and a client cannot pass an internal check by sending an internal header itself.
+    - Signature and token verification pins the algorithm, key, issuer, audience and expiry, and rejects anything unsigned or signed for another tenant.
+  proof_shape: A test where an actor holding only a password, a pre-MFA token, a token issued before a credential change, or another account's credentials performs the action and must be denied.
