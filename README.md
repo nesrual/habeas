@@ -697,6 +697,7 @@ selects a run, default the latest):
 | `habeas config check [--online]` | Validate config and list TODO values. `--online` checks each model ID and effort level against the endpoint's model list. |
 | `habeas preflight` | Create the run: units, secret scan, scanner hits, context, baseline, static-rule candidates. |
 | `habeas scout` | Order the queue by scanner hits. |
+| `habeas bakeoff [--engine E] [--max-units N] [--retry-errors] [--detach]` | Run every finder and trial-finder seat over the units and write `bakeoff_report.md` (seat selection, plan 13 first version). |
 | `habeas find [--engine E] [--max-units N] [--retry-errors] [--detach]` | Finder calls: units x finder seats x runs. |
 | `habeas merge`, `habeas critique` | Cluster candidates; run the critic panel. |
 | `habeas prove next --prover <seat>` | Write the brief for the next cluster (native prover). |
@@ -708,6 +709,16 @@ selects a run, default the latest):
 | `habeas review <cluster> --severity <level> [--note T \| --note-file F] [--reviewer NAME]` | Record a manual severity and note for a cluster. |
 | `habeas report`, `habeas reconcile`, `habeas show <cluster>` | Rewrite the report; conservation check; one cluster in full. |
 | `habeas status`, `habeas stop`, `habeas budget raise`, `habeas resume` | Progress and spend; stop after calls in flight; raise a limit; continue. |
+
+**Bake-off.** `habeas bakeoff` runs every `finder` and `trial_finder` seat over
+the run's units and writes `bakeoff_report.md`: per seat, its candidates, the
+candidates no other seat raised (its *exclusive* recall), the spend and
+call-status breakdown, and a greedy seat selection that keeps a seat while it
+adds at least `stop_rule.min_gain_pct` percent of the running total. Seats are
+never promoted automatically — edit `config/models.yaml` after reading the
+report. This is the first version: matching candidates to a known-bug manifest
+(`bakeoff/manifest.yaml`), the prompt-variant A/B, the critic test and the
+canary baseline are later.
 
 Proofs run on the developer's machine in the audit clone: a second clone used
 only by the audit. `verify-proof` refuses unless `HABEAS_ALLOW_HOST_PROOFS=1`
@@ -722,7 +733,8 @@ come from the environment and are never written to the ledger or raw logs.
 Not built yet (the plan's "later" list): the scout model,
 flow units, canaries, the cross-run cache, an external harness as prover, the
 `anthropic_messages` adapter, the Batch API, `habeas export`, `habeas triage`
-(edit `triage_state` in the quarantine file for now), and the bake-off. Only
+(edit `triage_state` in the quarantine file for now), and the bake-off's known-bug
+manifest, prompt A/B, critic test and canary baseline. Only
 Brakeman is run as a scanner; other reports are imported through
 `baseline.scanner_reports` in Brakeman JSON form. Proof log parsing is RSpec
 only.

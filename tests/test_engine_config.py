@@ -60,7 +60,9 @@ pct: 0.05
                                            "run.target.root_test_command",
                                            "run.target.proof_environment.outbound_http_blocked"}, cfg.todos)
         self.assertTrue(any("TODO" in str(s.get("provider")) for s in cfg.seats("finder", True)))
-        self.assertGreaterEqual(len({s["lab"] for s in cfg.seats("finder")}), 3)
+        # the two Google finder seats are disabled as redundant (2026-12-13), leaving two labs
+        self.assertGreaterEqual(len({s["lab"] for s in cfg.seats("finder")}), 2)
+        self.assertEqual(cfg.seats("finder", True)[1]["enabled"], False)   # finder-google disabled
 
 
 class TestValidation(unittest.TestCase):

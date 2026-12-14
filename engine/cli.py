@@ -12,8 +12,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from . import (adapter, calls, config, critique, finalize, find, ledger, merge, preflight, prove,
-               reconcile, report, static_rules, units, verify, schema)
+from . import (adapter, bakeoff, calls, config, critique, finalize, find, ledger, merge, preflight,
+               prove, reconcile, report, static_rules, units, verify, schema)
 
 EXIT_ERRORS, EXIT_TODO, EXIT_HALTED = 1, 2, 3
 
@@ -219,6 +219,7 @@ STAGES = {
     "critique": (critique.run, critique.lines),
     "prove": (prove.run_scripted, prove.lines),
     "finalize": (finalize.run, finalize.lines),
+    "bakeoff": (bakeoff.run, bakeoff.lines),
 }
 
 
@@ -272,6 +273,8 @@ def _stage_cmd(stage: str, collect):
 
 cmd_find = _stage_cmd("find", lambda a: {"engine": a.engine, "max_units": a.max_units,
                                          "retry_errors": a.retry_errors})
+cmd_bakeoff = _stage_cmd("bakeoff", lambda a: {"engine": a.engine, "max_units": a.max_units,
+                                               "retry_errors": a.retry_errors})
 cmd_merge = _stage_cmd("merge", lambda a: {"retry_errors": a.retry_errors})
 cmd_critique = _stage_cmd("critique", lambda a: {"retry_errors": a.retry_errors})
 
@@ -513,6 +516,14 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--retry-errors", action="store_true",
                    help="call again the calls recorded as error")
     f.set_defaults(fn=cmd_find)
+
+    ba = sub.add_parser("bakeoff", parents=[common])
+    ba.add_argument("--detach", action="store_true")
+    ba.add_argument("--engine")
+    ba.add_argument("--max-units", type=int)
+    ba.add_argument("--retry-errors", action="store_true",
+                   help="call again the calls recorded as error")
+    ba.set_defaults(fn=cmd_bakeoff)
 
     for name, fn in (("merge", cmd_merge), ("critique", cmd_critique)):
         sp = sub.add_parser(name, parents=[common])
